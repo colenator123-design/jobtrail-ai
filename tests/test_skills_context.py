@@ -103,3 +103,32 @@ def test_is_skill_like_rejects_sentences_and_generic_words():
     assert not is_skill_like("工作流自動化工具")
     assert not is_skill_like("前端圖表呈現與使用介面")
     assert not is_skill_like("依照使用者需求進行系統設計與開發，並撰寫規格文件")
+
+
+def test_cs_and_hardware_basics_are_in_the_dictionary():
+    text = "熟悉verilog、EDA工具，懂計算機結構，資料結構、演算法，具嵌入式硬體開發經驗"
+    assert find_skills(text) == [
+        "Verilog",
+        "EDA",
+        "Computer Architecture",
+        "Data Structures",
+        "Algorithms",
+        "Embedded Systems",
+    ]
+    # A model's combined item maps to both skills instead of being dropped as a sentence.
+    assert normalize_skill("資料結構與演算法") == ["Data Structures", "Algorithms"]
+
+
+def test_arm_means_the_cpu_architecture_only():
+    assert find_skills("熟悉至少一種 ARM based SoC 或 MCU 平台") == ["ARM", "SoC", "MCU"]
+    assert "ARM" not in find_skills("We arm our team with great tools and an armchair")
+
+
+def test_short_chinese_pairs_are_split_but_names_are_not():
+    from app.skills import split_skill_item
+
+    assert split_skill_item("影像處理與訊號分析") == ["影像處理", "訊號分析"]
+    assert split_skill_item("前端圖表呈現與使用介面") == [
+        "前端圖表呈現與使用介面"
+    ]  # 6+ chars each side
+    assert split_skill_item("Make 和 Zapier") == ["Make 和 Zapier"]  # latin: left to the normalizer

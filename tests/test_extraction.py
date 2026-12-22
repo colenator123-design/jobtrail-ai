@@ -147,3 +147,23 @@ def test_model_sentences_and_generic_words_are_not_kept_as_skills():
         "Pipeline Parallelism",
     ]
     assert any(w.startswith("略過不像技能名稱的項目") and "AI" in w for w in outcome.warnings)
+
+
+def test_section_decides_required_when_the_model_files_it_as_nice():
+    jd = (
+        "工作內容：參與平台評估與系統驗證\n"
+        "條件要求：\n熟悉 verilog\n熟悉至少一種 ARM based SoC 或 MCU 平台\n"
+        "加分條件：\n有 Python 經驗\n"
+    )
+    llm = FakeLLM(
+        {
+            **VALID,
+            "required_skills": ["Verilog", "Python"],
+            "nice_to_have_skills": ["ARM", "MCU"],
+        }
+    )
+    outcome = extract_job(jd, client=llm, token_budget=1500)
+    extraction = outcome.extraction
+    assert {"Verilog", "ARM", "MCU"} <= set(extraction.required_skills)
+    assert "Python" in extraction.nice_to_have_skills
+    assert "Python" not in extraction.required_skills

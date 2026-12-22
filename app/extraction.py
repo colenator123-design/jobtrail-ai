@@ -219,13 +219,21 @@ def merge_rules(llm: JobExtraction, rules: JobExtraction) -> tuple[JobExtraction
     seen = {s.lower() for s in llm.required_skills + llm.nice_to_have_skills}
     add_required = [s for s in rules.required_skills if s.lower() not in seen]
     add_nice = [s for s in rules.nice_to_have_skills if s.lower() not in seen]
+    # The section a dictionary skill sits in ("條件要求" vs "加分條件") is a fact the
+    # rules read directly; the model sometimes files "熟悉 ARM 或 MCU" under nice-to-have.
+    rule_required = {s.lower() for s in rules.required_skills}
+    rule_nice = {s.lower() for s in rules.nice_to_have_skills}
+    required = [s for s in llm.required_skills if s.lower() not in rule_nice]
+    nice = [s for s in llm.nice_to_have_skills if s.lower() not in rule_required]
+    required += [s for s in llm.nice_to_have_skills if s.lower() in rule_required]
+    nice += [s for s in llm.required_skills if s.lower() in rule_nice]
     years = llm.min_years_experience
     if years is None:
         years = rules.min_years_experience
     merged = llm.model_copy(
         update={
-            "required_skills": [*llm.required_skills, *add_required],
-            "nice_to_have_skills": [*llm.nice_to_have_skills, *add_nice],
+            "required_skills": [*required, *add_required],
+            "nice_to_have_skills": [*nice, *add_nice],
             "min_years_experience": years,
             "responsibilities": llm.responsibilities or rules.responsibilities,
         }

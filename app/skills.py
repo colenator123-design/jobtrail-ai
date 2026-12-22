@@ -70,12 +70,25 @@ SKILL_ALIASES: dict[str, tuple[str, ...]] = {
     ),
     "Communication": ("溝通", "communication"),
     "Data Analysis": ("data analysis", "數據分析", "資料分析", "pandas"),
+    # Computer science / hardware basics: common in IC, firmware and SoC jobs.
+    "Data Structures": ("資料結構", "數據結構", "data structure"),
+    "Algorithms": ("演算法", "算法", "algorithm"),
+    "Computer Architecture": ("計算機結構", "計算機組織", "computer architecture"),
+    "Embedded Systems": ("嵌入式", "embedded"),
+    "Verilog": ("verilog", "systemverilog"),
+    "VHDL": ("vhdl",),
+    "EDA": ("eda", "electronic design automation"),
+    "SoC": ("soc",),
+    "MCU": ("mcu", "微控制器", "microcontroller"),
+    "Firmware": ("韌體開發", "firmware"),
 }
 
 # "Make" (Make.com) is an ordinary English word, so it only counts when it sits
 # in a tool list: "n8n, Make, 或 Dify", "Make.com", "Make/Zapier".
 _CASE_SENSITIVE_PATTERNS: dict[str, tuple[str, ...]] = {
     "Make": (r"(?<![A-Za-z])Make(?=\s*(?:[,、/，)）]|\.com|或|和|及|與|$))",),
+    # The CPU architecture, not the English word "arm".
+    "ARM": (r"(?<![A-Za-z])ARM(?![A-Za-z])",),
 }
 
 # Having the key skill implies the value skill when matching a profile.
@@ -194,6 +207,10 @@ def split_skill_item(raw: str) -> list[str]:
         part = re.sub(r"\s*(?:技術|等)$", "", part).strip()
         if not part:
             continue
+        joined = _split_cjk_pair(part)
+        if joined:
+            result.extend(joined)
+            continue
         pieces = [_strip_unbalanced(p) for p in _SLASH.split(part) if p]
         part = _strip_unbalanced(part)
         if part.lower() in _CANONICAL_BY_LOWER or len(pieces) < 2 or min(map(len, pieces)) < 2:
@@ -205,6 +222,22 @@ def split_skill_item(raw: str) -> list[str]:
             pieces = [f"{p} {' '.join(tail)}" for p in pieces[:-1]] + [pieces[-1]]
         result.extend(pieces)
     return result
+
+
+_CJK_AND = re.compile(r"[與和及]")
+
+
+def _split_cjk_pair(text: str) -> list[str] | None:
+    """ "影像處理與訊號分析" -> ["影像處理", "訊號分析"]. Only for short, purely Chinese
+    pieces, so names that merely contain 和/與 are left alone."""
+    if re.search(r"[A-Za-z]", text) or not _CJK_AND.search(text):
+        return None
+    pieces = [p.strip() for p in _CJK_AND.split(text)]
+    # Up to 4 characters each ("影像處理", "訊號分析"); longer halves are usually a task
+    # description ("前端圖表呈現與使用介面") and should stay one item, dropped as a sentence.
+    if len(pieces) < 2 or any(not 2 <= len(p) <= 4 for p in pieces):
+        return None
+    return pieces
 
 
 def _strip_unbalanced(text: str) -> str:
