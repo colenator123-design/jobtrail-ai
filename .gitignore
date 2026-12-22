@@ -9,3 +9,6 @@ coverage.xml
 dist/
 .env
 evals/reports/
+
+# 個人面試筆記，只留在本機
+docs/interview_notes.md

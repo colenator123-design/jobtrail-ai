@@ -305,7 +305,7 @@ n8n/workflows/     可匯入的 n8n 工作流
 evals/             評估資料集
 scripts/run_eval.py
 tests/             61 個測試（使用真的 PostgreSQL）
-docs/              流程再造說明、截圖、設計筆記
+docs/              流程再造說明、截圖
 ```
 
 ---
