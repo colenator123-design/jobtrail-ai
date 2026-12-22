@@ -14,11 +14,12 @@ from sqlalchemy.orm import Session, selectinload
 from app import time_utils
 from app.config import Settings, get_settings
 from app.context import sanitize
-from app.extraction import extract_job
+from app.extraction import JobExtraction, extract_job
 from app.llm import LLMClient
 from app.matching import build_interview_prep, compute_gap
 from app.models import Job, JobAnalysis, JobEvent, Profile
 from app.schemas import JobCreate, ProfileIn
+from app.skills import normalize_skill
 
 # Which status changes are allowed. Anything else is a 409, so a typo in n8n or
 # an over-eager AI agent can't jump an application from "saved" to "offer".
@@ -29,6 +30,14 @@ TRANSITIONS: dict[str, frozenset[str]] = {
     "offer": frozenset({"withdrawn"}),
     "rejected": frozenset(),
     "withdrawn": frozenset(),
+}
+STATUS_LABELS = {
+    "saved": "收藏",
+    "applied": "已投遞",
+    "interviewing": "面試中",
+    "offer": "錄取",
+    "rejected": "未錄取",
+    "withdrawn": "放棄",
 }
 ACTIVE_STATUSES = ("saved", "applied", "interviewing")
 RESPONDED_STATUSES = ("interviewing", "offer", "rejected")
@@ -62,6 +71,104 @@ def update_profile(session: Session, data: ProfileIn, now: datetime | None = Non
     profile.updated_at = now or time_utils.now()
     session.flush()
     return profile
+
+
+def _skill_key(name: str) -> str:
+    canonical = normalize_skill(name)
+    return (canonical[0] if canonical else name.strip()).casefold()
+
+
+def edit_skills(
+    session: Session,
+    add: list[str],
+    remove: list[str],
+    *,
+    years_experience: int | None = None,
+    set_years: bool = False,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Add/remove skills without retyping the whole list, then rescore every job.
+
+    Used by the n8n "更新技能" form. Names match case-insensitively and through
+    the skill dictionary, so removing "fastapi" removes "FastAPI".
+    """
+    now = now or time_utils.now()
+    profile = get_profile(session)
+    remove_keys = {_skill_key(r) for r in remove if r.strip()}
+    current_keys = {_skill_key(s) for s in profile.skills}
+    skills = [s for s in profile.skills if _skill_key(s) not in remove_keys]
+    kept_keys = {_skill_key(s) for s in skills}
+    added: list[str] = []
+    for raw in add:
+        name = raw.strip()
+        if name and _skill_key(name) not in kept_keys:
+            skills.append(name)
+            kept_keys.add(_skill_key(name))
+            added.append(name)
+    removed = [s for s in profile.skills if _skill_key(s) in remove_keys]
+    not_found = [r.strip() for r in remove if r.strip() and _skill_key(r) not in current_keys]
+
+    data = ProfileIn(
+        display_name=profile.display_name,
+        skills=skills,
+        years_experience=years_experience if set_years else profile.years_experience,
+    )
+    profile = update_profile(session, data, now=now)
+    rescored = [rescore_job(session, job, now=now) for job in list_jobs(session, limit=500)]
+    return {
+        "profile": profile,
+        "added": added,
+        "removed": removed,
+        "not_found": not_found,
+        "rescored": [r for r in rescored if r is not None],
+    }
+
+
+RESCORE_NOTE = "依更新後的技能重新計分（沿用上次的抽取結果，沒有重新呼叫模型）"
+
+
+def rescore_job(session: Session, job: Job, now: datetime | None = None) -> dict[str, Any] | None:
+    """Recompute the match score from the last extraction. Cheap: no LLM call.
+
+    A new JobAnalysis row is added (history is kept); interview questions are
+    carried over because they depend on the JD, not on the profile.
+    """
+    latest = job.latest_analysis
+    if latest is None:
+        return None
+    profile = get_profile(session)
+    extraction = JobExtraction.model_validate(latest.extraction)
+    gap = compute_gap(
+        extraction, profile.skills, profile.years_experience, jd_text=sanitize(job.jd_text)[0]
+    )
+    old_score = latest.gap.get("score")
+    job.analyses.append(
+        JobAnalysis(
+            extraction=latest.extraction,
+            gap=gap,
+            interview_prep=latest.interview_prep,
+            provider=latest.provider,
+            prompt_version=latest.prompt_version,
+            fallback_used=latest.fallback_used,
+            warnings=[w for w in latest.warnings if w != RESCORE_NOTE] + [RESCORE_NOTE],
+            context_stats=latest.context_stats,
+            created_at=now or time_utils.now(),
+        )
+    )
+    session.flush()
+    return {
+        "job_id": job.id,
+        "company": job.company,
+        "title": job.title,
+        "old_score": old_score,
+        "new_score": gap.get("score"),
+    }
+
+
+def allowed_next_labels(status: str) -> str:
+    """Next statuses in display order, e.g. 「面試中、錄取、未錄取、放棄」."""
+    allowed = [label for s, label in STATUS_LABELS.items() if s in TRANSITIONS[status]]
+    return "、".join(allowed) or "（已結案，不能再變更）"
 
 
 # --- jobs --------------------------------------------------------------------
@@ -182,8 +289,10 @@ def change_status(
     now = now or time_utils.now()
     job = get_job(session, job_id, for_update=True)
     if to_status not in TRANSITIONS[job.status]:
-        allowed = ", ".join(sorted(TRANSITIONS[job.status])) or "（已結案，不能再變更）"
-        raise InvalidTransitionError(f"不能從 {job.status} 改成 {to_status}；目前允許：{allowed}")
+        raise InvalidTransitionError(
+            f"不能從「{STATUS_LABELS[job.status]}」改成「{STATUS_LABELS[to_status]}」；"
+            f"目前允許：{allowed_next_labels(job.status)}"
+        )
     job.events.append(
         JobEvent(
             kind="status", from_status=job.status, to_status=to_status, note=note, created_at=now

@@ -17,14 +17,7 @@ from app.matching import SOFT_SKILL_LABELS
 from app.models import Job
 
 DISCORD_LIMIT = 1900
-STATUS_LABELS = {
-    "saved": "收藏",
-    "applied": "已投遞",
-    "interviewing": "面試中",
-    "offer": "錄取",
-    "rejected": "未錄取",
-    "withdrawn": "放棄",
-}
+STATUS_LABELS = service.STATUS_LABELS
 
 
 def _limit(text: str) -> str:
@@ -96,3 +89,29 @@ def job_card(job: Job) -> dict[str, Any]:
     if job.url:
         lines.append(job.url)
     return {"has_items": True, "count": 1, "content": _limit("\n".join(lines))}
+
+
+def skills_update_message(result: dict[str, Any]) -> str:
+    """Plain-text summary shown on the last page of the n8n skills form."""
+    lines: list[str] = []
+    if result["added"]:
+        lines.append("新增：" + "、".join(result["added"]))
+    if result["removed"]:
+        lines.append("刪除：" + "、".join(result["removed"]))
+    if result["not_found"]:
+        lines.append("找不到，未刪除：" + "、".join(result["not_found"]))
+    if not lines:
+        lines.append("技能清單沒有變動")
+    profile = result["profile"]
+    years = "未填" if profile.years_experience is None else f"{profile.years_experience} 年"
+    lines.append(f"目前共 {len(profile.skills)} 項技能，年資 {years}")
+    changed = [r for r in result["rescored"] if r["old_score"] != r["new_score"]]
+    if changed:
+        lines.append("分數有變動的職缺：")
+        lines += [
+            f"#{r['job_id']} {r['company']} {r['title']}：{r['old_score']} → {r['new_score']} 分"
+            for r in changed
+        ]
+    elif result["rescored"]:
+        lines.append(f"已重新計算 {len(result['rescored'])} 個職缺，分數都沒有變")
+    return "\n".join(lines)

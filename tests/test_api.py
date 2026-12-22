@@ -164,3 +164,57 @@ def test_api_key_protects_api_but_not_probes(client, monkeypatch):
     assert client.get("/api/jobs", headers={"X-API-Key": "wrong"}).status_code == 401
     assert client.get("/api/jobs", headers={"X-API-Key": "s3cret"}).status_code == 200
     assert client.get("/health").status_code == 200
+
+
+def test_edit_skills_adds_removes_and_rescores_without_llm(client, sample_jd):
+    client.put("/api/profile", json=PROFILE)
+    job = _create(client, sample_jd)
+    before = job["latest_analysis"]
+
+    response = client.patch(
+        "/api/profile/skills",
+        json={"add": ["Dify", "FastMCP", "python"], "remove": ["docker", "Rust"]},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    # "python" is already there (case-insensitive), "docker" removes "Docker".
+    assert body["added"] == ["Dify", "FastMCP"]
+    assert body["removed"] == ["Docker"]
+    assert body["not_found"] == ["Rust"]
+    assert body["profile"]["skills"] == ["Python", "FastAPI", "n8n", "Dify", "FastMCP"]
+    assert body["profile"]["years_experience"] == 1  # left out -> unchanged
+
+    [rescored] = body["rescored"]
+    assert rescored["old_score"] == before["gap"]["score"]
+    assert rescored["new_score"] > rescored["old_score"]
+    assert "新增：Dify、FastMCP" in body["message"]
+    assert "找不到，未刪除：Rust" in body["message"]
+    assert f"{rescored['old_score']} → {rescored['new_score']} 分" in body["message"]
+
+    latest = client.get(f"/api/jobs/{job['id']}").json()["latest_analysis"]
+    assert latest["id"] != before["id"]  # history kept as a new analysis row
+    assert latest["extraction"] == before["extraction"]  # no new LLM extraction
+    assert latest["interview_prep"] == before["interview_prep"]
+    assert any("重新計分" in w for w in latest["warnings"])
+
+
+def test_edit_skills_years_and_validation(client):
+    client.put("/api/profile", json=PROFILE)
+    body = client.patch("/api/profile/skills", json={"years_experience": 0}).json()
+    assert body["profile"]["years_experience"] == 0
+    assert body["rescored"] == []
+    assert "技能清單沒有變動" in body["message"]
+
+    cleared = client.patch("/api/profile/skills", json={"years_experience": None}).json()
+    assert cleared["profile"]["years_experience"] is None
+
+    assert client.patch("/api/profile/skills", json={"add": ["x" * 61]}).status_code == 422
+    assert client.patch("/api/profile/skills", json={"years_experience": -1}).status_code == 422
+
+
+def test_invalid_transition_message_is_readable(client, sample_jd):
+    job = _create(client, sample_jd)  # saved
+    response = client.post(f"/api/jobs/{job['id']}/status", json={"status": "offer"})
+    assert response.status_code == 409
+    assert response.json()["detail"] == "不能從「收藏」改成「錄取」；目前允許：已投遞、放棄"

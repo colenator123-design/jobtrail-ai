@@ -54,7 +54,7 @@ def test_agent_workflow_through_tools(sample_jd):
 
 def test_illegal_transition_is_a_readable_tool_error(sample_jd):
     added = run(_call("add_job", {"jd_text": sample_jd}))
-    with pytest.raises(ToolError, match="不能從 saved 改成 offer"):
+    with pytest.raises(ToolError, match="不能從「收藏」改成「錄取」"):
         run(_call("update_status", {"job_id": added["id"], "status": "offer"}))
     with pytest.raises(ToolError, match="not found"):
         run(_call("get_job", {"job_id": 999}))

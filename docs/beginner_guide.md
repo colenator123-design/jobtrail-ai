@@ -448,6 +448,8 @@ docker compose exec n8n n8n import:workflow --separate --input=/workflows
 
 接著進入 n8n 介面，先手動測試 `JobTrail｜職缺收件與 AI 分析`，確認 API 成功後再發布排程工作流。`JobTrail｜Gmail 回信偵測` 需要先連接 Google 帳號，步驟見 [Gmail 設定與隱私設計](gmail_setup.md)。完整工作流列表與固定 ID 請看主 [README](../README.md#2-匯入-n8n-工作流)。
 
+日常操作不需要打開 Swagger：`JobTrail｜更新技能（表單）` 可以勾選刪除、輸入新增技能，送出後所有職缺會自動重新計分；`JobTrail｜更新投遞狀態（表單）` 可以選職缺和新狀態，不合規則的變更會在結果頁顯示原因。三個表單的網址都列在主 README。
+
 ### 6.7 連接 Claude Code（MCP）
 
 專案根目錄的 `.mcp.json` 已經設定好 MCP 伺服器。用 VS Code（或終端機的 Claude Code）打開這個資料夾、開始新的對話時，Claude Code 會詢問是否信任 `jobtrail` 這個 MCP 伺服器，允許後就能直接說：

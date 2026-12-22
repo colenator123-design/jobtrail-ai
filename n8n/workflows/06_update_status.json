@@ -1,0 +1,275 @@
+{
+  "id": "jobtrailStatus06",
+  "name": "JobTrail｜更新投遞狀態（表單）",
+  "nodes": [
+    {
+      "id": "982dcee0-3741-509e-aee5-855768978f11",
+      "name": "狀態表單",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "b8ba8c1f-31db-5eea-ad62-75fa9fd24c56",
+      "parameters": {
+        "formTitle": "更新投遞狀態",
+        "formDescription": "例如收到面試邀約、錄取或未錄取時使用",
+        "formFields": {
+          "values": [
+            {
+              "fieldType": "html",
+              "html": "<p>按「下一步」載入你的職缺。</p>"
+            }
+          ]
+        },
+        "options": {
+          "buttonLabel": "下一步"
+        }
+      }
+    },
+    {
+      "id": "698ca21d-ad2a-5d3b-9d8c-44b490000c2b",
+      "name": "取得職缺",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.JOBTRAIL_API_URL }}/api/jobs?limit=100",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{ $env.JOBTRAIL_API_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "003998b3-8e14-5f9e-a004-a15ae9fb0635",
+      "name": "產生表單欄位",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Page 2 dropdown lists open jobs; closed ones (未錄取/放棄) can't change any more.\nconst LABELS = { saved: '收藏', applied: '已投遞', interviewing: '面試中', offer: '錄取', rejected: '未錄取', withdrawn: '放棄' };\nconst jobs = $input.all().map(i => i.json).filter(j => j.id && !['rejected', 'withdrawn'].includes(j.status));\nconst options = jobs.length\n  ? jobs.map(j => ({ option: `#${j.id} ${j.company}｜${j.title}（目前：${LABELS[j.status]}）` }))\n  : [{ option: '（目前沒有可以更新的職缺）' }];\nconst fields = [\n  { fieldLabel: '職缺', fieldType: 'radio', requiredField: true, fieldOptions: { values: options } },\n  {\n    fieldLabel: '新狀態',\n    fieldType: 'radio',\n    requiredField: true,\n    fieldOptions: { values: ['已投遞', '面試中', '錄取', '未錄取', '放棄'].map(o => ({ option: o })) },\n  },\n  { fieldLabel: '備註', fieldType: 'textarea', requiredField: false, placeholder: '例如：收到一面邀約，12/30 下午' },\n];\nreturn [{ json: { fields: JSON.stringify(fields) } }];"
+      }
+    },
+    {
+      "id": "2ab5852c-02df-5217-924b-59547d16ef23",
+      "name": "選擇職缺與狀態",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.3,
+      "position": [
+        720,
+        0
+      ],
+      "webhookId": "927ac6d0-47ca-5597-af54-763de5868839",
+      "parameters": {
+        "operation": "page",
+        "defineForm": "json",
+        "jsonOutput": "={{ $json.fields }}",
+        "options": {
+          "formTitle": "更新投遞狀態",
+          "formDescription": "不合規則的變更會被擋下來，並顯示原因",
+          "buttonLabel": "送出"
+        }
+      }
+    },
+    {
+      "id": "51766d3f-7611-52cf-b15e-4ef1f6dfc53c",
+      "name": "轉成 API 格式",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const CODES = { '已投遞': 'applied', '面試中': 'interviewing', '錄取': 'offer', '未錄取': 'rejected', '放棄': 'withdrawn' };\nconst j = $input.first().json;\nconst m = /^#(\\d+)/.exec(j['職缺'] || '');\nreturn [{\n  json: {\n    job_id: m ? Number(m[1]) : 0,\n    job_label: String(j['職缺'] || '').replace(/（目前：.*）$/, ''),\n    status: CODES[j['新狀態']],\n    status_label: j['新狀態'],\n    note: String(j['備註'] || '').trim() || null,\n  },\n}];"
+      }
+    },
+    {
+      "id": "0165bb1d-1c28-51e7-b1d2-56bb1becba1e",
+      "name": "更新狀態",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.JOBTRAIL_API_URL }}/api/jobs/{{ $json.job_id }}/status",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{ $env.JOBTRAIL_API_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ status: $json.status, note: $json.note }) }}"
+      }
+    },
+    {
+      "id": "15eaf7f0-5054-5bf1-bbc1-5d64dcd9c7e7",
+      "name": "整理結果",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Turn the API response into the text shown on the last form page.\nconst r = $input.first().json;\nif (r.statusCode === 200) {\n  return [{ json: { title: '狀態已更新', message: `${$('轉成 API 格式').first().json.job_label} → ${$('轉成 API 格式').first().json.status_label}` } }];\n}\nconst detail = r.body && r.body.detail;\nconst message = typeof detail === 'string' ? detail : '輸入的格式有誤，請回上一頁再試一次';\nreturn [{ json: { title: '沒有更新', message } }];"
+      }
+    },
+    {
+      "id": "16462be9-4346-55ad-b0e5-1743e303fdff",
+      "name": "顯示結果",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.3,
+      "position": [
+        1680,
+        0
+      ],
+      "webhookId": "e5d29e85-0f53-59dd-a865-29f7ea686553",
+      "parameters": {
+        "operation": "completion",
+        "respondWith": "text",
+        "completionTitle": "={{ $json.title }}",
+        "completionMessage": "={{ $json.message }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "f870ad6f-a1cf-5098-990d-0bce0267fd3e",
+      "name": "說明",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        200,
+        -260
+      ],
+      "parameters": {
+        "content": "## 更新投遞狀態\n第 2 頁的職缺下拉選單由 API 動態產生。\n規則只在 API 的狀態機裡：不合法的變更會回 409，這裡把原因顯示給使用者。",
+        "width": 520,
+        "height": 200
+      }
+    }
+  ],
+  "connections": {
+    "狀態表單": {
+      "main": [
+        [
+          {
+            "node": "取得職缺",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "取得職缺": {
+      "main": [
+        [
+          {
+            "node": "產生表單欄位",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "產生表單欄位": {
+      "main": [
+        [
+          {
+            "node": "選擇職缺與狀態",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "選擇職缺與狀態": {
+      "main": [
+        [
+          {
+            "node": "轉成 API 格式",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "轉成 API 格式": {
+      "main": [
+        [
+          {
+            "node": "更新狀態",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "更新狀態": {
+      "main": [
+        [
+          {
+            "node": "整理結果",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "整理結果": {
+      "main": [
+        [
+          {
+            "node": "顯示結果",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Taipei"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "pinData": {}
+}

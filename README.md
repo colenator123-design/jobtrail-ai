@@ -19,7 +19,7 @@
 - **用評估資料集改進 Prompt**：技能抽取的 F1 從 0 → 0.64 → 0.98，每一步都有量測，品質門檻也放進 CI。
 - **同一套規則，三種入口**：n8n（排程與通知）、REST API、FastMCP（AI Agent）共用同一個 service 層，誰都不能繞過狀態規則。
 - **Gmail 回信偵測，隱私優先**：只申請 `gmail.metadata` 權限（讀不到內文），非追蹤公司的信在 n8n 就丟掉，主旨分類完就不保留（[設定與隱私設計](docs/gmail_setup.md)）。
-- **可以部署的工程品質**：PostgreSQL＋Alembic migration、89 個測試（覆蓋率 95%）、Trivy 安全掃描、容器 smoke test，通過後自動發布映像檔到 GHCR。
+- **可以部署的工程品質**：PostgreSQL＋Alembic migration、93 個測試（覆蓋率 95%）、Trivy 安全掃描、容器 smoke test，通過後自動發布映像檔到 GHCR。
 
 ## 目錄
 
@@ -58,7 +58,7 @@
 
 ## 實際運作畫面
 
-截圖都來自本機實際執行（Docker Compose、n8n 3.7.4、PostgreSQL 17、Ollama `qwen3:1.7b`）。職缺使用虛構公司；截圖時 Discord Webhook 以本機 HTTP 接收端代替。全部 16 張截圖和說明在 [docs/screenshots/](docs/screenshots/)。
+截圖都來自本機實際執行（Docker Compose、n8n 3.7.4、PostgreSQL 17、Ollama `qwen3:1.7b`）。職缺使用虛構公司；截圖時 Discord Webhook 以本機 HTTP 接收端代替。全部 19 張截圖和說明在 [docs/screenshots/](docs/screenshots/)。
 
 | 手機填表收職缺 | 通知內容（分數由程式計算，面試題由 LLM 產生） |
 |---|---|
@@ -67,6 +67,12 @@
 **每日追蹤提醒**：有待辦事項才送出通知
 
 <img src="docs/screenshots/07_n8n_daily_execution.png" width="720">
+
+**更新技能／更新狀態**：兩頁式 n8n 表單，選項由 API 即時產生，不合規則的變更會顯示原因
+
+| 更新技能 | 更新投遞狀態 | 不合法的變更被擋下 |
+|---|---|---|
+| <img src="docs/screenshots/17_n8n_skills_form.png" width="240"> | <img src="docs/screenshots/18_n8n_status_form.png" width="240"> | <img src="docs/screenshots/19_n8n_status_rejected.png" width="300"> |
 
 **Gmail 回信偵測**：只用 metadata 權限，只轉送追蹤網域的寄件者與主旨，不保存執行紀錄
 
@@ -195,7 +201,7 @@ docker compose up -d --build
 ```bash
 docker compose exec n8n n8n import:workflow --separate --input=/workflows
 # 啟用（n8n 3.x 稱為 publish）
-for id in jobtrailIntake01 jobtrailDaily002 jobtrailWeekly03; do
+for id in jobtrailIntake01 jobtrailDaily002 jobtrailWeekly03 jobtrailSkill005 jobtrailStatus06; do
   docker compose exec n8n n8n publish:workflow --id=$id
 done
 docker compose restart n8n
@@ -207,10 +213,16 @@ docker compose restart n8n
 | `02_daily_followups` | 每天 09:00 | `GET /api/digest/daily` → 有待辦才發送 |
 | `03_weekly_report` | 每週一 09:30 | `GET /api/digest/weekly` → Discord |
 | `04_gmail_replies` | 每 2 小時的 :45（連接 Google 後才能啟用） | Gmail 只讀標頭 → 只留追蹤網域 → `POST /api/email/receipts` → 有新信才發送 |
+| `05_update_skills` | n8n 表單 | `GET /api/profile` → 第 2 頁列出目前技能（勾選刪除、輸入新增）→ `PATCH /api/profile/skills` → 顯示分數變化 |
+| `06_update_status` | n8n 表單 | `GET /api/jobs` → 第 2 頁列出進行中的職缺 → `POST /api/jobs/{id}/status` → 顯示結果或被擋下的原因 |
 
 - 工作流 JSON 有固定的 ID，重複匯入只會更新，不會產生重複的工作流。
 - 工作流透過 `$env` 讀取 `JOBTRAIL_API_URL`、`JOBTRAIL_API_KEY`、`DISCORD_WEBHOOK_URL`。
-- 表單網址是 `http://localhost:5678/form/38d98104-bb0a-532e-90a3-9f4a3477ec19`。
+- 表單網址（ID 固定，重新匯入不會變）：
+  - 新增職缺：`http://localhost:5678/form/38d98104-bb0a-532e-90a3-9f4a3477ec19`
+  - 更新技能：`http://localhost:5678/form/90b3d5ae-085e-52e1-a70c-d7b5222cfcfd`
+  - 更新投遞狀態：`http://localhost:5678/form/b8ba8c1f-31db-5eea-ad62-75fa9fd24c56`
+- 更新技能和狀態的表單是兩頁式：第 2 頁的選項由 API 即時產生，API 拒絕時（例如狀態機回傳 409）會把原因顯示在結果頁，不會默默失敗。
 - 每日、每週和 Gmail 工作流另外有「手動執行」節點，方便在介面上測試。
 - Gmail 工作流需要先連接 Google 帳號才能啟用，步驟見 [Gmail 設定與隱私設計](docs/gmail_setup.md)。
 - CI 會檢查節點之間的連線，以及工作流呼叫的 API 路徑都存在於 OpenAPI 文件中。
@@ -265,6 +277,7 @@ uv run python scripts/run_eval.py --provider ollama   # 真模型評估
 |---|---|---|
 | GET | `/health`、`/ready` | 存活檢查／資料庫就緒檢查（不需要 API Key） |
 | GET, PUT | `/api/profile` | 個人技能與年資 |
+| PATCH | `/api/profile/skills` | 只送要新增／刪除的技能，並用上次的抽取結果重新計分所有職缺（不呼叫模型） |
 | POST | `/api/jobs` | 收錄職缺，預設會立即分析 |
 | GET | `/api/jobs?status=applied` | 清單 |
 | GET, DELETE | `/api/jobs/{id}` | 細節（含時間軸）／刪除 |
@@ -325,7 +338,7 @@ migrations/        Alembic
 n8n/workflows/     可匯入的 n8n 工作流
 evals/             評估資料集
 scripts/run_eval.py
-tests/             89 個測試（使用真的 PostgreSQL）
+tests/             93 個測試（使用真的 PostgreSQL）
 docs/              流程再造說明、新手教學、Gmail 設定與隱私設計、截圖
 ```
 

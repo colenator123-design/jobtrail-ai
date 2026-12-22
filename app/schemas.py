@@ -31,6 +31,40 @@ class ProfileOut(ProfileIn):
     updated_at: datetime | None = None
 
 
+class SkillsEditIn(BaseModel):
+    """Partial edit used by the n8n form: no need to resend the whole list."""
+
+    add: list[str] = Field(default_factory=list, max_length=50)
+    remove: list[str] = Field(default_factory=list, max_length=100)
+    years_experience: int | None = Field(
+        default=None, ge=0, le=60, description="Leave out to keep the current value"
+    )
+
+    @field_validator("add", "remove")
+    @classmethod
+    def _limit_length(cls, names: list[str]) -> list[str]:
+        if any(len(n.strip()) > 60 for n in names):
+            raise ValueError("each skill must be at most 60 characters")
+        return names
+
+
+class RescoredJob(BaseModel):
+    job_id: int
+    company: str
+    title: str
+    old_score: int | None
+    new_score: int | None
+
+
+class SkillsEditOut(BaseModel):
+    profile: ProfileOut
+    added: list[str]
+    removed: list[str]
+    not_found: list[str]
+    rescored: list[RescoredJob]
+    message: str
+
+
 class JobCreate(BaseModel):
     jd_text: str = Field(min_length=20, max_length=30_000, description="Pasted job description")
     company: str | None = Field(default=None, max_length=120)

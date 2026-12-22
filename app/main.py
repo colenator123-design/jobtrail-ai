@@ -24,6 +24,8 @@ from app.schemas import (
     NoteIn,
     ProfileIn,
     ProfileOut,
+    SkillsEditIn,
+    SkillsEditOut,
     StatusChange,
     TextMessage,
 )
@@ -91,6 +93,19 @@ def read_profile(session: SessionDep):
 @api.put("/profile", response_model=ProfileOut, tags=["profile"])
 def write_profile(data: ProfileIn, session: SessionDep):
     return service.update_profile(session, data)
+
+
+@api.patch("/profile/skills", response_model=SkillsEditOut, tags=["profile"])
+def edit_skills(data: SkillsEditIn, session: SessionDep):
+    """Add/remove skills (no need to resend the whole list) and rescore every job."""
+    result = service.edit_skills(
+        session,
+        data.add,
+        data.remove,
+        years_experience=data.years_experience,
+        set_years="years_experience" in data.model_fields_set,
+    )
+    return {**result, "message": digest.skills_update_message(result)}
 
 
 @api.post("/jobs", response_model=JobOut, status_code=201, tags=["jobs"])

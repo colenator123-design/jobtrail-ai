@@ -1,0 +1,274 @@
+{
+  "id": "jobtrailSkill005",
+  "name": "JobTrail｜更新技能（表單）",
+  "nodes": [
+    {
+      "id": "a27d526c-ffc4-5be7-9f7a-b5476371be86",
+      "name": "技能表單",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "90b3d5ae-085e-52e1-a70c-d7b5222cfcfd",
+      "parameters": {
+        "formTitle": "更新我的技能",
+        "formDescription": "改完會自動重新計算所有職缺的符合度",
+        "formFields": {
+          "values": [
+            {
+              "fieldType": "html",
+              "html": "<p>按「下一步」載入目前的技能清單。</p>"
+            }
+          ]
+        },
+        "options": {
+          "buttonLabel": "下一步"
+        }
+      }
+    },
+    {
+      "id": "c6f129d8-47db-5790-857d-0ebeaae10628",
+      "name": "取得目前技能",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.JOBTRAIL_API_URL }}/api/profile",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{ $env.JOBTRAIL_API_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000
+        }
+      }
+    },
+    {
+      "id": "bfe95da2-9580-53c3-8240-db2c4a73bc6b",
+      "name": "產生表單欄位",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Build page 2 from the current profile: one checkbox per skill to remove.\nconst p = $input.first().json;\nconst skills = p.skills || [];\nconst fields = [];\nif (skills.length) {\n  fields.push({\n    fieldLabel: '勾選要刪除的技能',\n    fieldType: 'checkbox',\n    requiredField: false,\n    fieldOptions: { values: skills.map(s => ({ option: s })) },\n  });\n}\nfields.push({\n  fieldLabel: '要新增的技能',\n  fieldType: 'text',\n  requiredField: false,\n  placeholder: '用逗號分隔，例如：Context Management, Dify',\n});\nfields.push({\n  fieldLabel: '年資',\n  fieldType: 'number',\n  requiredField: false,\n  placeholder: p.years_experience == null ? '目前未填；留空表示不變' : `目前 ${p.years_experience} 年；留空表示不變`,\n});\nreturn [{ json: { fields: JSON.stringify(fields) } }];"
+      }
+    },
+    {
+      "id": "36ee67cd-cf86-5cb1-a762-8e53e0c64597",
+      "name": "編輯技能",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.3,
+      "position": [
+        720,
+        0
+      ],
+      "webhookId": "82ef13f6-4c0f-5797-b418-e3118b486b09",
+      "parameters": {
+        "operation": "page",
+        "defineForm": "json",
+        "jsonOutput": "={{ $json.fields }}",
+        "options": {
+          "formTitle": "更新我的技能",
+          "formDescription": "勾選要刪除的項目，或輸入要新增的技能",
+          "buttonLabel": "送出"
+        }
+      }
+    },
+    {
+      "id": "899dce70-0951-54c6-9ec6-40092c52e96f",
+      "name": "轉成 API 格式",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const j = $input.first().json;\nlet remove = j['勾選要刪除的技能'] || [];\nif (!Array.isArray(remove)) remove = [remove];\nconst add = String(j['要新增的技能'] || '')\n  .split(/[,，、;；\\n]/)\n  .map(s => s.trim())\n  .filter(Boolean);\nconst body = { add, remove };\nconst years = j['年資'];\nif (years !== '' && years !== null && years !== undefined) body.years_experience = Number(years);\nreturn [{ json: body }];"
+      }
+    },
+    {
+      "id": "34d1ea15-33fa-5669-91e3-f765f6ff7984",
+      "name": "更新技能並重新計分",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.JOBTRAIL_API_URL }}/api/profile/skills",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{ $env.JOBTRAIL_API_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}"
+      }
+    },
+    {
+      "id": "7a5b6ec9-e740-5b97-bd1a-f9757ffab0bc",
+      "name": "整理結果",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Turn the API response into the text shown on the last form page.\nconst r = $input.first().json;\nif (r.statusCode === 200) {\n  return [{ json: { title: '技能已更新', message: r.body.message } }];\n}\nconst detail = r.body && r.body.detail;\nconst message = typeof detail === 'string' ? detail : '輸入的格式有誤，請回上一頁再試一次';\nreturn [{ json: { title: '沒有更新', message } }];"
+      }
+    },
+    {
+      "id": "0a49413d-bdba-5d59-b889-310643c66785",
+      "name": "顯示結果",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.3,
+      "position": [
+        1680,
+        0
+      ],
+      "webhookId": "fd763ded-4c82-5eb7-868a-84fc5ee2fd2c",
+      "parameters": {
+        "operation": "completion",
+        "respondWith": "text",
+        "completionTitle": "={{ $json.title }}",
+        "completionMessage": "={{ $json.message }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "7b69c4fc-d57f-57dc-a93c-77d6af879511",
+      "name": "說明",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        200,
+        -260
+      ],
+      "parameters": {
+        "content": "## 更新技能\n第 2 頁的勾選框由目前的技能清單動態產生。\n送出後 API 會合併新增/刪除，並用上次的抽取結果重新計分（不會再呼叫模型）。",
+        "width": 520,
+        "height": 200
+      }
+    }
+  ],
+  "connections": {
+    "技能表單": {
+      "main": [
+        [
+          {
+            "node": "取得目前技能",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "取得目前技能": {
+      "main": [
+        [
+          {
+            "node": "產生表單欄位",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "產生表單欄位": {
+      "main": [
+        [
+          {
+            "node": "編輯技能",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "編輯技能": {
+      "main": [
+        [
+          {
+            "node": "轉成 API 格式",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "轉成 API 格式": {
+      "main": [
+        [
+          {
+            "node": "更新技能並重新計分",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "更新技能並重新計分": {
+      "main": [
+        [
+          {
+            "node": "整理結果",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "整理結果": {
+      "main": [
+        [
+          {
+            "node": "顯示結果",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Taipei"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "pinData": {}
+}

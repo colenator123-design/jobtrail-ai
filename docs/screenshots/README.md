@@ -15,8 +15,11 @@
 | 09_api_stats.png | `/api/stats` 流程成效指標 | 流程再造：怎麼量測 |
 | 10_api_daily_digest.png | `/api/digest/daily` 回傳內容（只列原因，不附建議文字） | n8n 與 API 的分工 |
 | 11_eval_results.png | Prompt 評估：混合抽取對照只用規則 | 提示詞工程 |
-| 12_pytest_coverage.png | 89 個測試、覆蓋率 95% | 品質與 CI |
+| 12_pytest_coverage.png | 89 個測試、覆蓋率 95%（截圖時的數量） | 品質與 CI |
 | 13_github_actions.png | GitHub Actions 三個 job 全部通過 | CI/CD |
 | 14_mcp_session.png | MCP 工具清單、呼叫結果、違規被拒 | FastMCP |
 | 15_notification_card.png | 通知卡片文字 | Demo／成果 |
 | 16_n8n_gmail_workflow.png | Gmail 回信偵測工作流與隱私設計註記 | 隱私設計／流程自動化 |
+| 17_n8n_skills_form.png | 更新技能表單：勾選刪除、輸入新增 | 介面／流程自動化 |
+| 18_n8n_status_form.png | 更新投遞狀態表單：選職缺與新狀態 | 介面／流程自動化 |
+| 19_n8n_status_rejected.png | 不合法的狀態變更被擋下，顯示中文原因 | 業務規則／狀態機 |

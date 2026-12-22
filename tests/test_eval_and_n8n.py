@@ -28,7 +28,7 @@ def _routes() -> set[tuple[str, str]]:
 
 
 def test_n8n_workflows_are_wired_and_call_real_endpoints():
-    assert len(WORKFLOWS) == 4
+    assert len(WORKFLOWS) == 6
     routes = _routes()
     for path in WORKFLOWS:
         workflow = json.loads(path.read_text())
@@ -44,7 +44,7 @@ def test_n8n_workflows_are_wired_and_call_real_endpoints():
             if "JOBTRAIL_API_URL" not in url:
                 continue
             api_path = re.sub(r"\{\{\s*\$json\.(\w+)\s*\}\}", r"{\1}", url.split("}}", 1)[1])
-            api_path = api_path.replace("{id}", "{job_id}")
+            api_path = api_path.replace("{id}", "{job_id}").split("?", 1)[0]
             assert (node["parameters"]["method"], api_path) in routes, f"{path.name}: {api_path}"
             assert node["parameters"]["sendHeaders"], "API calls must send X-API-Key"
 
@@ -75,3 +75,33 @@ def test_gmail_workflow_privacy_settings():
     code = nodes["只保留追蹤網域"]["parameters"]["jsCode"]
     assert "domains.some" in code  # unwatched senders are dropped inside n8n
     assert "from_domain: domain" in code and "headers.from," not in code
+
+
+def test_form_workflows_build_pages_from_api_and_show_errors():
+    """Forms 05/06: page 2 is generated from live data, and API rejections
+    (e.g. the state machine's 409) are shown to the user instead of failing silently."""
+    for name, labels in (
+        ("05_update_skills.json", ["勾選要刪除的技能", "要新增的技能", "年資"]),
+        ("06_update_status.json", ["職缺", "新狀態", "備註"]),
+    ):
+        workflow = json.loads((ROOT / "n8n" / "workflows" / name).read_text())
+        nodes = workflow["nodes"]
+        types = [n["type"] for n in nodes]
+        assert types.count("n8n-nodes-base.formTrigger") == 1, name
+
+        pages = [n for n in nodes if n["type"] == "n8n-nodes-base.form"]
+        assert [p["parameters"]["operation"] for p in pages] == ["page", "completion"], name
+        assert pages[0]["parameters"]["defineForm"] == "json"
+
+        code = "\n".join(n["parameters"]["jsCode"] for n in nodes if n["type"].endswith(".code"))
+        for label in labels:  # the page builder and the parser agree on field names
+            assert code.count(f"'{label}'") >= 2, f"{name}: {label}"
+
+        writes = [
+            n
+            for n in nodes
+            if n["type"].endswith("httpRequest") and n["parameters"]["method"] != "GET"
+        ]
+        assert len(writes) == 1, name
+        response = writes[0]["parameters"]["options"]["response"]["response"]
+        assert response == {"fullResponse": True, "neverError": True}, name
