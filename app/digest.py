@@ -39,7 +39,7 @@ def daily_followups(session: Session, now: datetime | None = None) -> dict[str, 
     if not due:
         return {"has_items": False, "count": 0, "content": "今天沒有需要追蹤的職缺。"}
     lines = [f"📌 今日求職追蹤（{time_utils.local_date(now):%m/%d}）共 {len(due)} 件"]
-    lines += [f"• #{d['job_id']} {d['company']}｜{d['title']} — {d['action']}" for d in due]
+    lines += [f"• #{d['job_id']} {d['company']}｜{d['title']} — {d['reason']}" for d in due]
     return {"has_items": True, "count": len(due), "content": _limit("\n".join(lines))}
 
 

@@ -34,7 +34,8 @@ def test_followup_rules_per_status(session, sample_jd):
     assert {d["company"] for d in due} == {"久未回覆", "收藏未投", "面試等待"}
     by_company = {d["company"]: d for d in due}
     assert by_company["久未回覆"]["days_idle"] == 8
-    assert "詢問信" in by_company["久未回覆"]["action"]
+    assert by_company["久未回覆"]["reason"] == "投遞 8 天沒有回音"
+    assert "詢問信" in by_company["久未回覆"]["suggestion"]
 
 
 def test_followup_resets_after_a_note(session, sample_jd):
@@ -82,6 +83,7 @@ def test_daily_digest(session, sample_jd):
     message = digest.daily_followups(session, now=NOW)
     assert message["has_items"] and message["count"] == 1
     assert "待追蹤公司" in message["content"]
+    assert "詢問信" not in message["content"]  # the reminder lists reasons only
 
 
 def test_weekly_report(session, sample_jd):

@@ -222,12 +222,18 @@ def due_followups(
     """Deterministic follow-up rules; n8n turns the result into a reminder."""
     settings = settings or get_settings()
     now = now or time_utils.now()
+    # (days, reason shown in the reminder, suggestion kept in the data for Claude / MCP)
     rules = {
-        "saved": (settings.followup_days_saved, "收藏 {d} 天還沒投遞：決定要投，或改成放棄"),
-        "applied": (settings.followup_days_applied, "投遞 {d} 天沒有回音：寄一封禮貌的進度詢問信"),
+        "saved": (settings.followup_days_saved, "收藏 {d} 天還沒投遞", "決定要投，或改成放棄"),
+        "applied": (
+            settings.followup_days_applied,
+            "投遞 {d} 天沒有回音",
+            "寄一封禮貌的進度詢問信",
+        ),
         "interviewing": (
             settings.followup_days_interviewing,
-            "面試後 {d} 天沒有消息：寄感謝信並詢問後續時程",
+            "面試後 {d} 天沒有消息",
+            "寄感謝信並詢問後續時程",
         ),
     }
     jobs = session.scalars(
@@ -235,7 +241,7 @@ def due_followups(
     )
     due = []
     for job in jobs:
-        threshold, template = rules[job.status]
+        threshold, reason, suggestion = rules[job.status]
         idle = time_utils.days_between(job.last_activity_at, now)
         if idle >= threshold:
             due.append(
@@ -245,7 +251,8 @@ def due_followups(
                     "title": job.title,
                     "status": job.status,
                     "days_idle": idle,
-                    "action": template.format(d=idle),
+                    "reason": reason.format(d=idle),
+                    "suggestion": suggestion,
                 }
             )
     return due
