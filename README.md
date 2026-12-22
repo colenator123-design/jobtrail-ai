@@ -19,7 +19,7 @@
 - **用評估資料集改進 Prompt**：技能抽取的 F1 從 0 → 0.64 → 0.98，每一步都有量測，品質門檻也放進 CI。
 - **同一套規則，三種入口**：n8n（排程與通知）、REST API、FastMCP（AI Agent）共用同一個 service 層，誰都不能繞過狀態規則。
 - **Gmail 回信偵測，隱私優先**：只申請 `gmail.metadata` 權限（讀不到內文），非追蹤公司的信在 n8n 就丟掉，主旨分類完就不保留（[設定與隱私設計](docs/gmail_setup.md)）。
-- **可以部署的工程品質**：PostgreSQL＋Alembic migration、98 個測試（覆蓋率 95%）、Trivy 安全掃描、容器 smoke test，通過後自動發布映像檔到 GHCR。
+- **可以部署的工程品質**：PostgreSQL＋Alembic migration、106 個測試（覆蓋率 95%）、Trivy 安全掃描、容器 smoke test，通過後自動發布映像檔到 GHCR。
 - **GitOps 部署**：CI 發布映像檔後把新版本寫回 Git，Argo CD 自動部署到 Kubernetes；有人直接改叢集，6 秒內就被改回 Git 的狀態（[GitOps 部署](#gitops-部署argo-cd)）。
 
 ## 目錄
@@ -291,7 +291,7 @@ uv run python scripts/run_eval.py --provider ollama   # 真模型評估
 | GET | `/api/digest/daily`、`/api/digest/weekly` | 給 n8n 轉送的訊息 |
 | GET | `/api/stats` | 流程成效指標 |
 | GET, PUT | `/api/email/watch` | 要追蹤來信的公司網域（拒絕個人信箱與求職平台網域） |
-| POST | `/api/email/receipts` | n8n 送來追蹤網域的來信；主旨只用來分類，不會儲存 |
+| POST | `/api/email/receipts` | n8n 送來追蹤網域的來信；主旨只用來分類和比對職稱，不會儲存 |
 
 設定 `JOBTRAIL_API_KEY` 後，所有 `/api/*` 請求都必須帶 `X-API-Key`，比對使用 constant-time compare。
 
@@ -373,7 +373,7 @@ app/
   llm.py           LLM client 介面（Ollama 實作、受限輸出用的 schema）
   skills.py        技能字典與別名
   digest.py        給 n8n 的通知文字
-  email_inbox.py   Gmail 回信：網域白名單、主旨分類、去重（不存主旨）
+  email_inbox.py   Gmail 回信：網域白名單、主旨分類、依職稱對應職缺、去重（不存主旨）
   models.py / db.py  SQLAlchemy 2.0 模型與連線
 migrations/        Alembic
 n8n/workflows/     可匯入的 n8n 工作流
@@ -382,7 +382,7 @@ scripts/run_eval.py
 deploy/k8s/        Kubernetes 設定（Kustomize：PostgreSQL、migration、API）
 deploy/argocd/     Argo CD Application（自動同步、自動修復）
 scripts/gitops_up.sh  本機 kind 叢集＋Argo CD
-tests/             98 個測試（使用真的 PostgreSQL）
+tests/             106 個測試（使用真的 PostgreSQL）
 docs/              流程再造說明、新手教學、Gmail 設定與隱私設計、截圖
 ```
 

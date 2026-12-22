@@ -55,6 +55,7 @@ BLOCKED_DOMAINS = frozenset(
 _DOMAIN = re.compile(r"^(?=.{4,120}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$")
 
 REPLY_STATUSES = ("applied", "interviewing")
+CLOSED_STATUSES = ("rejected", "withdrawn")
 
 # Checked in order: "未錄取" must be a rejection before "錄取" can be an offer.
 CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -141,6 +142,46 @@ def replace_watch(
     return list_watch(session)
 
 
+_PAREN = re.compile(r"[（(]([^）)]*)[）)]")
+_CODE = re.compile(r"\b(?=[a-z]*\d)[a-z0-9-]{3,}\b", re.I)  # G104, 0509, req-1234
+_NOISE = re.compile(r"[\s\-_.,，、:：;；|｜/／\\【】\[\]「」『』\"'!！?？#~～·•]+")
+
+
+def _squash(text: str) -> str:
+    return _NOISE.sub("", text).casefold()
+
+
+def title_keys(title: str) -> list[str]:
+    """Ways a job title may appear in an email subject.
+
+    "AI系統架構師/AI應用工程師" -> ["ai系統架構師", "ai應用工程師"];
+    "AI賦能應用工程師 (AI-enabled Application Engineer) G104" ->
+    ["ai賦能應用工程師", "aienabledapplicationengineer"].
+    """
+    inside = _PAREN.findall(title)
+    core = _CODE.sub(" ", _PAREN.sub(" ", title))
+    parts = re.split(r"[/／]", core) + inside
+    keys = [_squash(_CODE.sub(" ", part)) for part in parts]
+    # Short or generic fragments ("中階／資深", "工程師") would match far too much.
+    return [k for k in dict.fromkeys(keys) if len(k) >= 5]
+
+
+def jobs_named_in_subject(subject: str | None, jobs: list[Job]) -> list[Job]:
+    """Jobs whose title appears in the subject; the most specific match wins."""
+    if not subject:
+        return []
+    squashed = _squash(subject)
+    best: dict[int, int] = {}
+    for job in jobs:
+        lengths = [len(k) for k in title_keys(job.title) if k in squashed]
+        if lengths:
+            best[job.id] = max(lengths)
+    if not best:
+        return []
+    top = max(best.values())
+    return [job for job in jobs if best.get(job.id) == top]
+
+
 def _watch_for(domain: str, watch: list[EmailWatch]) -> EmailWatch | None:
     """hr.phison.com matches phison.com; evilphison.com does not."""
     return next((w for w in watch if domain == w.domain or domain.endswith("." + w.domain)), None)
@@ -170,21 +211,32 @@ def process_receipts(
             counts["duplicate"] += 1
             continue
 
-        category = classify_subject(message.get("subject"))  # the subject stops here
+        subject = message.get("subject")  # used below in memory only, never stored
+        category = classify_subject(subject)
         received_at = message["received_at"]
         label = CATEGORY_LABELS[category]
-        candidates = list(
+        company_jobs = list(
             session.scalars(
                 select(Job)
-                .where(Job.status.in_(REPLY_STATUSES))
+                .where(Job.status.not_in(CLOSED_STATUSES))
                 .where(Job.company.icontains(entry.company_keyword, autoescape=True))
                 .order_by(Job.id)
             )
         )
 
+        # 1) The subject names the position ("面試邀約－AI 應用解決方案工程師").
+        named = jobs_named_in_subject(subject, company_jobs)
+        # 2) Otherwise fall back to the only application in progress at that company.
+        in_progress = [j for j in company_jobs if j.status in REPLY_STATUSES]
+        if len(named) == 1:
+            job, basis = named[0], "主旨的職稱"
+        elif not named and len(in_progress) == 1:
+            job, basis = in_progress[0], "寄件網域（主旨沒有寫職稱，請確認是不是這個職缺）"
+        else:
+            job, basis = None, ""
+
         job_id = None
-        if len(candidates) == 1:
-            job = candidates[0]
+        if job is not None:
             job_id = job.id
             job.events.append(
                 JobEvent(
@@ -193,17 +245,21 @@ def process_receipts(
             )
             job.last_activity_at = max(job.last_activity_at, received_at)
             hint = _STATUS_HINT.get(category)
+            if job.status == "saved":
+                hint = "系統裡還是「收藏」，已經投遞的話請先改成已投遞"
             lines.append(
                 f"• #{job.id} {job.company}｜{job.title}：收到來信（{label}）"
                 + (f"，{hint}" if hint else "")
+                + f"\n  判斷依據：{basis}"
             )
             counts["matched"] += 1
         else:
-            reason = (
-                f"有 {len(candidates)} 個已投遞的職缺可能相關"
-                if candidates
-                else "沒有對應的已投遞職缺"
-            )
+            if len(named) > 1:
+                reason = "主旨符合多個職缺：" + "、".join(f"#{j.id}" for j in named)
+            elif in_progress:
+                reason = f"有 {len(in_progress)} 個進行中的職缺，主旨沒有寫是哪一個"
+            else:
+                reason = "沒有對應的職缺"
             lines.append(
                 f"• 收到 {entry.company_keyword}（{domain}）來信（{label}），{reason}，請手動更新"
             )

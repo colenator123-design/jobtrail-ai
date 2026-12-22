@@ -12,8 +12,10 @@ TPE = ZoneInfo("Asia/Taipei")
 NOW = datetime(2026, 12, 22, 9, 0, tzinfo=TPE)
 
 
-def _job(session, sample_jd, company="群聯電子", status="applied", days_ago=20):
-    data = JobCreate(jd_text=sample_jd, company=company, title="AI 應用工程師", status=status)
+def _job(
+    session, sample_jd, company="群聯電子", status="applied", days_ago=20, title="AI 應用工程師"
+):
+    data = JobCreate(jd_text=sample_jd, company=company, title=title, status=status)
     return service.create_job(session, data, llm=None, now=NOW - timedelta(days=days_ago))
 
 
@@ -109,7 +111,7 @@ def test_ambiguous_company_asks_the_user(session, sample_jd):
     email_inbox.replace_watch(session, [{"domain": "phison.com", "company": "群聯"}])
     result = email_inbox.process_receipts(session, [_mail()], now=NOW)
     assert result["needs_review"] == 1
-    assert "有 2 個已投遞的職缺可能相關" in result["content"]
+    assert "有 2 個進行中的職缺，主旨沒有寫是哪一個" in result["content"]
     assert len(service.due_followups(session, now=NOW)) == 3  # nothing was reset
 
 
@@ -142,3 +144,68 @@ def test_email_api_roundtrip(client, sample_jd):
     assert result["matched"] == 1
     naive = {"messages": [{**payload["messages"][0], "received_at": "2026-12-22T08:00:00"}]}
     assert client.post("/api/email/receipts", json=naive).status_code == 422
+
+
+def test_title_in_subject_beats_the_only_applied_job(session, sample_jd):
+    """Real case: the interview was for a saved job, but G104 was the only 'applied' one."""
+    g104 = _job(session, sample_jd, title="AI賦能應用工程師 (AI-enabled Application Engineer) G104")
+    fde = _job(session, sample_jd, status="saved", title="AI 應用解決方案工程師（中階／資深）")
+    email_inbox.replace_watch(session, [{"domain": "phison.com", "company": "群聯"}])
+
+    result = email_inbox.process_receipts(
+        session, [_mail(subject="【群聯電子】面試邀約通知－AI應用解決方案工程師")], now=NOW
+    )
+
+    assert result["matched"] == 1
+    assert f"#{fde.id} " in result["content"]
+    assert "判斷依據：主旨的職稱" in result["content"]
+    assert "系統裡還是「收藏」" in result["content"]
+    assert [e.kind for e in fde.events][-1] == "email"
+    assert all(e.kind != "email" for e in g104.events)
+    assert fde.status == "saved"  # never changed automatically
+
+
+def test_domain_fallback_says_it_is_a_guess(session, sample_jd):
+    job = _job(session, sample_jd)
+    email_inbox.replace_watch(session, [{"domain": "phison.com", "company": "群聯"}])
+    result = email_inbox.process_receipts(session, [_mail(subject="面試邀約通知")], now=NOW)
+    assert f"#{job.id} " in result["content"]
+    assert "判斷依據：寄件網域（主旨沒有寫職稱" in result["content"]
+
+
+def test_subject_matching_several_titles_asks_the_user(session, sample_jd):
+    a = _job(session, sample_jd, title="AI 應用工程師（台北）")
+    b = _job(session, sample_jd, title="AI 應用工程師（新竹）")
+    email_inbox.replace_watch(session, [{"domain": "phison.com", "company": "群聯"}])
+    result = email_inbox.process_receipts(
+        session, [_mail(subject="AI 應用工程師 面試邀約")], now=NOW
+    )
+    assert result["needs_review"] == 1
+    assert f"主旨符合多個職缺：#{a.id}、#{b.id}" in result["content"]
+
+
+def test_closed_jobs_are_not_matched(session, sample_jd):
+    job = _job(session, sample_jd, title="AI 系統驗證工程師 0509")
+    service.change_status(session, job.id, "rejected", now=NOW)
+    email_inbox.replace_watch(session, [{"domain": "phison.com", "company": "群聯"}])
+    result = email_inbox.process_receipts(
+        session, [_mail(subject="AI系統驗證工程師 面試通知")], now=NOW
+    )
+    assert result["needs_review"] == 1
+    assert "沒有對應的職缺" in result["content"]
+
+
+@pytest.mark.parametrize(
+    ("title", "keys"),
+    [
+        ("AI 應用解決方案工程師（中階／資深）", ["ai應用解決方案工程師"]),
+        ("AI系統架構師/AI應用工程師", ["ai系統架構師", "ai應用工程師"]),
+        (
+            "AI賦能應用工程師 (AI-enabled Application Engineer) G104",
+            ["ai賦能應用工程師", "aienabledapplicationengineer"],
+        ),
+        ("AI 系統驗證工程師 0509", ["ai系統驗證工程師"]),
+    ],
+)
+def test_title_keys(title, keys):
+    assert email_inbox.title_keys(title) == keys
