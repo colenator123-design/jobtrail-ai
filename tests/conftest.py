@@ -73,6 +73,13 @@ class FakeLLM:
 
 @pytest.fixture(scope="session", autouse=True)
 def migrated_database() -> Iterator[None]:
+    # Every test TRUNCATEs its tables: refuse anything that isn't a *_test database.
+    database = TEST_DATABASE_URL.rsplit("/", 1)[-1].split("?", 1)[0]
+    if not database.endswith("_test"):
+        pytest.exit(
+            f"拒絕在 {database!r} 上執行測試：測試會清空資料表，資料庫名稱必須以 _test 結尾",
+            returncode=2,
+        )
     if not db.ping():
         pytest.exit(
             f"PostgreSQL 無法連線（{TEST_DATABASE_URL}）。請先執行：docker compose up -d db",

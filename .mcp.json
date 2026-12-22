@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "jobtrail": {
+      "type": "stdio",
+      "command": "uv",
+      "args": ["run", "--quiet", "python", "-m", "app.mcp_server"],
+      "env": {
+        "JOBTRAIL_DATABASE_URL": "${JOBTRAIL_DATABASE_URL:-postgresql+psycopg://jobtrail:jobtrail@localhost:5432/jobtrail}"
+      }
+    }
+  }
+}

@@ -13,9 +13,10 @@
 | 07_n8n_daily_execution.png | 每日提醒執行成功，走 true 分支 | Demo／成果 |
 | 08_api_swagger.png | FastAPI 自動產生的 API 文件 | 後端架構 |
 | 09_api_stats.png | `/api/stats` 流程成效指標 | 流程再造：怎麼量測 |
-| 10_api_daily_digest.png | `/api/digest/daily` 回傳內容 | n8n 與 API 的分工 |
+| 10_api_daily_digest.png | `/api/digest/daily` 回傳內容（只列原因，不附建議文字） | n8n 與 API 的分工 |
 | 11_eval_results.png | Prompt 評估：混合抽取對照只用規則 | 提示詞工程 |
-| 12_pytest_coverage.png | 61 個測試、覆蓋率 94% | 品質與 CI |
+| 12_pytest_coverage.png | 89 個測試、覆蓋率 95% | 品質與 CI |
 | 13_github_actions.png | GitHub Actions 三個 job 全部通過 | CI/CD |
 | 14_mcp_session.png | MCP 工具清單、呼叫結果、違規被拒 | FastMCP |
 | 15_notification_card.png | 通知卡片文字 | Demo／成果 |
+| 16_n8n_gmail_workflow.png | Gmail 回信偵測工作流與隱私設計註記 | 隱私設計／流程自動化 |

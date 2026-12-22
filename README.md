@@ -58,7 +58,7 @@
 
 ## 實際運作畫面
 
-截圖都來自本機實際執行（Docker Compose、n8n 3.7.4、PostgreSQL 17、Ollama `qwen3:1.7b`）。職缺使用虛構公司；截圖時 Discord Webhook 以本機 HTTP 接收端代替。全部 15 張截圖和說明在 [docs/screenshots/](docs/screenshots/)。
+截圖都來自本機實際執行（Docker Compose、n8n 3.7.4、PostgreSQL 17、Ollama `qwen3:1.7b`）。職缺使用虛構公司；截圖時 Discord Webhook 以本機 HTTP 接收端代替。全部 16 張截圖和說明在 [docs/screenshots/](docs/screenshots/)。
 
 | 手機填表收職缺 | 通知內容（分數由程式計算，面試題由 LLM 產生） |
 |---|---|
@@ -67,6 +67,10 @@
 **每日追蹤提醒**：有待辦事項才送出通知
 
 <img src="docs/screenshots/07_n8n_daily_execution.png" width="720">
+
+**Gmail 回信偵測**：只用 metadata 權限，只轉送追蹤網域的寄件者與主旨，不保存執行紀錄
+
+<img src="docs/screenshots/16_n8n_gmail_workflow.png" width="720">
 
 **FastMCP**：AI Agent 透過工具查詢和操作，違規的狀態變更會被拒絕
 
@@ -213,11 +217,7 @@ docker compose restart n8n
 
 ### 3. 連接 Claude（MCP）
 
-Claude Code：
-
-```bash
-claude mcp add jobtrail -- uv run --directory /絕對路徑/jobtrail_ai python -m app.mcp_server
-```
+Claude Code：專案根目錄已經有 [`.mcp.json`](.mcp.json)，打開這個資料夾開始新對話時，允許 `jobtrail` MCP 伺服器即可。設定檔裡沒有密碼：資料庫連線預設是本機的 `localhost:5432`，可以用 `JOBTRAIL_DATABASE_URL` 環境變數覆寫。
 
 Claude Desktop（`claude_desktop_config.json`）：
 
@@ -326,7 +326,7 @@ n8n/workflows/     可匯入的 n8n 工作流
 evals/             評估資料集
 scripts/run_eval.py
 tests/             89 個測試（使用真的 PostgreSQL）
-docs/              流程再造說明、Gmail 設定與隱私設計、截圖
+docs/              流程再造說明、新手教學、Gmail 設定與隱私設計、截圖
 ```
 
 ---

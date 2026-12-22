@@ -313,10 +313,11 @@ stateDiagram-v2
 - uv：安裝 Python 套件並執行開發指令。
 - Ollama：選配；不安裝時可以使用純規則模式。
 
-先在終端機進入專案：
+先在終端機進入專案資料夾（clone 下來的位置）：
 
 ```bash
-cd /Users/caita/firmware/ai_interview/projects/jobtrail_ai
+git clone https://github.com/colenator123-design/jobtrail-ai.git
+cd jobtrail-ai
 ```
 
 確認工具：
@@ -333,7 +334,11 @@ uv --version
 cp .env.example .env
 ```
 
-打開 `.env`，至少修改密碼與 API Key：
+> ⚠️ 這兩個情況**不要**照做：
+> - **已經有 `.env`**：`cp` 會直接覆蓋，裡面的 Discord Webhook 等設定會不見。改成手動加入缺少的那幾行。
+> - **已經用 `docker compose up` 啟動過**：資料庫建立時就用了當時的密碼（沒設定時是 `jobtrail`）。之後才改 `POSTGRES_PASSWORD`，API 和 n8n 會因為密碼不符而連不上，見第 11 節「連不到 PostgreSQL」。
+
+第一次安裝時，打開 `.env`，至少修改密碼與 API Key：
 
 ```dotenv
 POSTGRES_PASSWORD=請換成一組本機密碼
@@ -441,9 +446,18 @@ docker compose up -d --build api
 docker compose exec n8n n8n import:workflow --separate --input=/workflows
 ```
 
-接著進入 n8n 介面，先手動測試 `JobTrail｜收錄職缺`，確認 API 成功後再發布排程工作流。完整工作流列表與固定 ID 請看主 [README](../README.md#2-匯入-n8n-工作流)。
+接著進入 n8n 介面，先手動測試 `JobTrail｜職缺收件與 AI 分析`，確認 API 成功後再發布排程工作流。`JobTrail｜Gmail 回信偵測` 需要先連接 Google 帳號，步驟見 [Gmail 設定與隱私設計](gmail_setup.md)。完整工作流列表與固定 ID 請看主 [README](../README.md#2-匯入-n8n-工作流)。
 
-### 6.7 停止與重新啟動
+### 6.7 連接 Claude Code（MCP）
+
+專案根目錄的 `.mcp.json` 已經設定好 MCP 伺服器。用 VS Code（或終端機的 Claude Code）打開這個資料夾、開始新的對話時，Claude Code 會詢問是否信任 `jobtrail` 這個 MCP 伺服器，允許後就能直接說：
+
+- 「我今天該追蹤哪些公司？」
+- 「把 #6 改成面試中，備註是收到面試邀約」
+
+前提是資料庫已經用 `docker compose up -d` 啟動。MCP 伺服器在你的電腦上執行，透過 `localhost:5432` 連到 Docker 裡的 PostgreSQL；如果改過資料庫密碼，要先設定 `JOBTRAIL_DATABASE_URL` 環境變數。
+
+### 6.8 停止與重新啟動
 
 停止容器但保留資料：
 
