@@ -62,3 +62,55 @@ def test_llm_failure_keeps_template_questions():
     prep = build_interview_prep(JOB, gap, FakeLLM(LLMUnavailableError("timeout")))
     assert prep["source"] == "template"
     assert prep["questions"]
+
+
+ALT_JD = """條件要求：
+1. 熟悉 n8n, Make, 或 Dify 等工作流自動化工具
+2. 熟悉容器化技術（如 Docker、Kubernetes）
+3. 有 Git、Linux 開發經驗
+4. 具備流程再造能力與優秀的溝通能力
+"""
+ALT_JOB = JobExtraction(
+    required_skills=[
+        "n8n",
+        "Make",
+        "Dify",
+        "Docker",
+        "Kubernetes",
+        "Git",
+        "Linux",
+        "Process Reengineering",
+        "Communication",
+    ]
+)
+
+
+def test_alternatives_count_as_one_requirement():
+    gap = compute_gap(ALT_JOB, ["n8n", "Git", "Linux"], None, jd_text=ALT_JD)
+    # units: [n8n|Make|Dify] ✓, [Docker|Kubernetes] ✗, Git ✓, Linux ✓ -> 3 / 4
+    assert gap["score"] == 75
+    assert gap["missing_required"] == ["Docker／Kubernetes（擇一）"]
+    assert "Dify" not in gap["missing_required"]
+    assert gap["soft_skills"] == ["Process Reengineering", "Communication"]
+
+
+def test_comma_list_without_or_stays_all_required():
+    from app.matching import find_alternative_groups
+
+    jd = "- 有 Docker、Kubernetes 部署經驗\n- 熟悉 FastMCP、FastAPI、Node.js 或 Python"
+    groups = find_alternative_groups(
+        jd, ["Docker", "Kubernetes", "FastMCP", "FastAPI", "Node.js", "Python"]
+    )
+    assert groups == [["FastMCP", "FastAPI", "Node.js", "Python"]]
+
+
+def test_without_jd_text_every_skill_is_scored_separately():
+    gap = compute_gap(ALT_JOB, ["n8n"], None)
+    assert gap["score"] == round(100 * 1 / 7)
+    assert gap["alternative_groups"] == []
+
+
+def test_soft_skills_become_story_prompts_not_gaps():
+    gap = compute_gap(ALT_JOB, [], None, jd_text=ALT_JD)
+    checklist = build_interview_prep(ALT_JOB, gap, None)["checklist"]
+    assert any("流程再造" in item and "經驗故事" in item for item in checklist)

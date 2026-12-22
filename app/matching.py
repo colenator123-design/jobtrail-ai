@@ -7,6 +7,7 @@ and those are validated against the job's own skill list.
 
 from __future__ import annotations
 
+import re
 from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
@@ -14,31 +15,102 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 from app.extraction import JobExtraction, strip_wrappers
 from app.llm import LLMClient, LLMUnavailableError, llm_schema
 from app.prompts import QUESTIONS_PROMPT_VERSION, build_questions_messages
-from app.skills import expand_with_implied
+from app.skills import SOFT_SKILLS, expand_with_implied, skill_spans
 
 REQUIRED_WEIGHT = 2
 NICE_WEIGHT = 1
 
 
+SOFT_SKILL_LABELS = {
+    "Communication": "溝通",
+    "Business Analysis": "商務分析",
+    "Process Reengineering": "流程再造",
+}
+
+# Between two skills of one list: only separators, maybe an "or".
+_LIST_GAP = re.compile(r"^[\s、,，/／]*(?:或|\bor\b)?[\s、,，/／]*$", re.IGNORECASE)
+_OR_WORD = re.compile(r"或|\bor\b", re.IGNORECASE)
+_EXAMPLE_BEFORE = re.compile(r"(?:如|例如|e\.g\.,?|such as)\s*[:：]?\s*$", re.IGNORECASE)
+_ETC_AFTER = re.compile(r"^\s*等")
+
+
+def find_alternative_groups(jd_text: str, skills: list[str]) -> list[list[str]]:
+    """Skills the JD lists as alternatives: "n8n, Make, 或 Dify", "（如 PyTorch、TensorFlow 等）".
+
+    A run of skills separated only by commas counts as one requirement when the
+    run contains "或/or", follows "如/例如/e.g.", or ends with "等".
+    "Docker、Kubernetes 部署經驗" has none of these, so both stay required.
+    """
+    groups: list[list[str]] = []
+    for line in jd_text.splitlines():
+        hits = sorted((spans[0], skill) for skill in skills if (spans := skill_spans(skill, line)))
+        run: list[tuple[tuple[int, int], str]] = []
+        for hit in [*hits, None]:
+            if hit and run and _LIST_GAP.match(line[run[-1][0][1] : hit[0][0]]):
+                run.append(hit)
+                continue
+            if len(run) > 1:
+                first, last = run[0][0][0], run[-1][0][1]
+                between = line[first:last]
+                if (
+                    _OR_WORD.search(between)
+                    or _EXAMPLE_BEFORE.search(line[:first])
+                    or _ETC_AFTER.match(line[last:])
+                ):
+                    groups.append(list(dict.fromkeys(name for _, name in run)))
+            run = [hit] if hit else []
+    return groups
+
+
+def _units(skills: list[str], groups: list[list[str]]) -> list[list[str]]:
+    """Each unit is one requirement: a single skill, or a group where any one is enough."""
+    units: list[list[str]] = []
+    used: set[str] = set()
+    for skill in skills:
+        if skill in used:
+            continue
+        group = next((g for g in groups if skill in g), [skill])
+        members = [s for s in group if s in skills and s not in used] or [skill]
+        used.update(members)
+        units.append(members)
+    return units
+
+
 def compute_gap(
-    extraction: JobExtraction, profile_skills: list[str], profile_years: int | None
+    extraction: JobExtraction,
+    profile_skills: list[str],
+    profile_years: int | None,
+    jd_text: str | None = None,
 ) -> dict[str, Any]:
     have = {s.lower() for s in expand_with_implied(profile_skills)}
+    all_skills = extraction.required_skills + extraction.nice_to_have_skills
+    soft = [s for s in dict.fromkeys(all_skills) if s in SOFT_SKILLS]
+    required = [s for s in extraction.required_skills if s not in SOFT_SKILLS]
+    nice = [s for s in extraction.nice_to_have_skills if s not in SOFT_SKILLS]
 
-    def split(skills: list[str]) -> tuple[list[str], list[str]]:
-        matched = [s for s in skills if s.lower() in have]
-        missing = [s for s in skills if s.lower() not in have]
-        return matched, missing
+    def evaluate(skills: list[str], level: str) -> dict[str, Any]:
+        groups = find_alternative_groups(jd_text, skills) if jd_text else []
+        result: dict[str, Any] = {"matched": [], "missing": [], "groups": [], "earned": 0}
+        units = _units(skills, groups)
+        for unit in units:
+            hit = [s for s in unit if s.lower() in have]
+            if len(unit) > 1:
+                result["groups"].append({"options": unit, "matched": hit, "level": level})
+            if hit:
+                result["matched"].extend(hit)
+                result["earned"] += 1
+            else:
+                result["missing"].append(
+                    unit[0] if len(unit) == 1 else "／".join(unit) + "（擇一）"
+                )
+        result["units"] = len(units)
+        return result
 
-    matched_req, missing_req = split(extraction.required_skills)
-    matched_nice, missing_nice = split(extraction.nice_to_have_skills)
-
-    total = REQUIRED_WEIGHT * len(extraction.required_skills) + NICE_WEIGHT * len(
-        extraction.nice_to_have_skills
-    )
+    req, opt = evaluate(required, "required"), evaluate(nice, "nice_to_have")
+    total = REQUIRED_WEIGHT * req["units"] + NICE_WEIGHT * opt["units"]
     score = None
     if total:
-        earned = REQUIRED_WEIGHT * len(matched_req) + NICE_WEIGHT * len(matched_nice)
+        earned = REQUIRED_WEIGHT * req["earned"] + NICE_WEIGHT * opt["earned"]
         score = round(100 * earned / total)
 
     required_years = extraction.min_years_experience
@@ -48,10 +120,12 @@ def compute_gap(
 
     return {
         "score": score,
-        "matched_required": matched_req,
-        "missing_required": missing_req,
-        "matched_nice_to_have": matched_nice,
-        "missing_nice_to_have": missing_nice,
+        "matched_required": req["matched"],
+        "missing_required": req["missing"],
+        "matched_nice_to_have": opt["matched"],
+        "missing_nice_to_have": opt["missing"],
+        "alternative_groups": req["groups"] + opt["groups"],
+        "soft_skills": soft,
         "experience": {
             "required_years": required_years,
             "profile_years": profile_years,
@@ -83,6 +157,10 @@ def build_checklist(gap: dict[str, Any]) -> list[str]:
     ]
     items += [
         f"補強 {s}：做一個小練習，面試時說明你的學習計畫" for s in gap["missing_required"][:4]
+    ]
+    items += [
+        f"準備一個能展現「{SOFT_SKILL_LABELS.get(s, s)}」的經驗故事（不列入分數，面試時用實例說明）"
+        for s in gap.get("soft_skills", [])[:2]
     ]
     if gap["experience"]["meets_requirement"] is False:
         items.append("年資不足：準備用專案成果和學習速度說明你能勝任")

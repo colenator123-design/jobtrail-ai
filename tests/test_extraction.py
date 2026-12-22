@@ -121,3 +121,29 @@ def test_injected_skill_cannot_ground_itself(sample_jd):
     assert outcome.extraction.required_skills[0] == "n8n"
     assert "Rust" not in outcome.extraction.required_skills
     assert any("疑似要求 AI 改變規則" in w for w in outcome.warnings)
+
+
+def test_model_sentences_and_generic_words_are_not_kept_as_skills():
+    jd = (
+        "工作條件：\n"
+        "1. 具備 AI 訓練和推論框架（如vLLM、TensorRT 等）應用能力\n"
+        "2. 依照使用者需求進行系統設計與開發，並撰寫相關規格文件與單元測試\n"
+        "3. 支援跨節點的 Tensor / Pipeline Parallelism 部署\n"
+    )
+    raw = (
+        '{"title": null, "company": null, "location": null, '
+        '"required_skills": ["AI", "推論框架（如vLLM、TensorRT 等）", '
+        '"依照使用者需求進行系統設計與開發，並撰寫相關規格文件與單元測試", '
+        '"Tensor / Pipeline Parallelism"], '
+        '"nice_to_have_skills": [], "min_years_experience": null, '
+        '"responsibilities": [], "summary": ""}'
+    )
+    outcome = extract_job(jd, client=FakeLLM(raw), token_budget=1500)
+
+    assert outcome.extraction.required_skills == [
+        "vLLM",
+        "TensorRT",
+        "Tensor Parallelism",
+        "Pipeline Parallelism",
+    ]
+    assert any(w.startswith("略過不像技能名稱的項目") and "AI" in w for w in outcome.warnings)

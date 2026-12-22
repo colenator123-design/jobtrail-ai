@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import service, time_utils
+from app.matching import SOFT_SKILL_LABELS
 from app.models import Job
 
 DISCORD_LIMIT = 1900
@@ -83,6 +84,9 @@ def job_card(job: Job) -> dict[str, Any]:
             lines.append(f"⚠️ 缺少：{'、'.join(gap['missing_required'])}")
         if gap.get("matched_nice_to_have"):
             lines.append(f"➕ 加分技能：{'、'.join(gap['matched_nice_to_have'])}")
+        if gap.get("soft_skills"):
+            soft = "、".join(SOFT_SKILL_LABELS.get(s, s) for s in gap["soft_skills"])
+            lines.append(f"💬 軟實力（不計分，準備實例）：{soft}")
         questions = analysis.interview_prep.get("questions", [])[:2]
         if questions:
             lines.append("面試準備：")

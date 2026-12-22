@@ -68,3 +68,38 @@ def test_injection_lines_are_removed_before_the_model_sees_them():
     assert "Rust" not in cleaned
     assert len(removed) == 2
     assert prepare_jd(jd, 500).stats()["suspicious_lines_removed"] == 2
+
+
+def test_split_skill_item_unpacks_example_lists_and_slashes():
+    from app.skills import split_skill_item
+
+    assert split_skill_item("推論框架（如vLLM、TensorRT、SGlang、Ollama 等）") == [
+        "vLLM",
+        "TensorRT",
+        "SGlang",
+        "Ollama",
+    ]
+    assert split_skill_item("MLOps／LLMOps 技術") == ["MLOps", "LLMOps"]
+    assert split_skill_item("Tensor / Pipeline Parallelism") == [
+        "Tensor Parallelism",
+        "Pipeline Parallelism",
+    ]
+    assert split_skill_item("CI/CD") == ["CI/CD"]
+    assert split_skill_item("A/B testing") == ["A/B testing"]
+    assert split_skill_item("API 測試與除錯(RESTful API/JSON/HTTP)") == [
+        "RESTful API",
+        "JSON",
+        "HTTP",
+    ]
+    assert split_skill_item("JMP Scripting Language (JSL)") == ["JMP Scripting Language (JSL)"]
+
+
+def test_is_skill_like_rejects_sentences_and_generic_words():
+    from app.skills import is_skill_like
+
+    assert is_skill_like("Pipeline Parallelism")
+    assert is_skill_like("幻覺偵測")
+    assert not is_skill_like("AI")
+    assert not is_skill_like("工作流自動化工具")
+    assert not is_skill_like("前端圖表呈現與使用介面")
+    assert not is_skill_like("依照使用者需求進行系統設計與開發，並撰寫規格文件")

@@ -27,7 +27,13 @@ from app.prompts import (
     EXTRACTION_RETRY,
     build_extraction_messages,
 )
-from app.skills import CANONICAL_SKILLS, find_skills, normalize_skill
+from app.skills import (
+    CANONICAL_SKILLS,
+    find_skills,
+    is_skill_like,
+    normalize_skill,
+    split_skill_item,
+)
 
 SkillName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)]
@@ -140,27 +146,39 @@ def extract_job(
 def ground_extraction(data: JobExtraction, source_text: str) -> tuple[JobExtraction, list[str]]:
     """Keep only what can be found in the original JD."""
     source_lower = source_text.lower()
+    source_lines = [line.lower() for line in source_text.splitlines()]
     present_canonical = set(find_skills(source_text))
     dropped: list[str] = []
+    not_skills: list[str] = []
+
+    def in_source(skill: str) -> bool:
+        if skill in CANONICAL_SKILLS:
+            return skill in present_canonical
+        if skill.lower() in source_lower:
+            return True
+        # "Tensor Parallelism" from "Tensor / Pipeline Parallelism": every word on one line.
+        words = skill.lower().split()
+        return len(words) > 1 and any(all(w in line for w in words) for line in source_lines)
 
     def grounded_skills(items: list[str]) -> list[str]:
         kept: list[str] = []
         for raw in items:
-            for skill in normalize_skill(raw):
-                if skill in CANONICAL_SKILLS:
-                    ok = skill in present_canonical
-                else:
-                    ok = skill.lower() in source_lower
-                if not ok:
-                    dropped.append(skill)
-                elif skill not in kept:
-                    kept.append(skill)
+            for candidate in split_skill_item(raw):
+                for skill in normalize_skill(candidate):
+                    if not is_skill_like(skill):
+                        not_skills.append(skill)
+                    elif not in_source(skill):
+                        dropped.append(skill)
+                    elif skill not in kept:
+                        kept.append(skill)
         return kept
 
     required = grounded_skills(data.required_skills)
     nice = [s for s in grounded_skills(data.nice_to_have_skills) if s not in required]
 
     warnings: list[str] = []
+    if not_skills:
+        warnings.append(f"略過不像技能名稱的項目：{', '.join(dict.fromkeys(not_skills))}")
     if dropped:
         warnings.append(f"移除職缺原文中找不到的技能：{', '.join(dict.fromkeys(dropped))}")
 

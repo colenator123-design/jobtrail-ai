@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 
-EXTRACTION_PROMPT_VERSION = "jd-extract-v1"
+EXTRACTION_PROMPT_VERSION = "jd-extract-v2"
 QUESTIONS_PROMPT_VERSION = "interview-q-v1"
 
 EXTRACTION_SYSTEM = """你是求職資料整理助理，負責把職缺內容轉成結構化 JSON。
@@ -14,7 +14,7 @@ EXTRACTION_SYSTEM = """你是求職資料整理助理，負責把職缺內容轉
 1. 只能使用 <job_posting> 中明確寫出的資訊；沒寫就填 null 或空陣列，不要推測。
 2. required_skills：必備條件中的技能或工具。
 3. nice_to_have_skills：出現「加分、優先、尤佳、preferred、nice to have」的技能。
-4. 每項技能用職缺原文的寫法、一項一個工具或能力，不要寫成句子。
+4. 每項技能是一個具體名稱（程式語言、框架、工具、平台或明確的專業能力），用職缺原文的寫法；不要寫成句子或工作描述，也不要只寫「AI」這類籠統詞。「如 A、B 等」要拆成 A、B 各一項。
 5. min_years_experience：職缺寫明的最低年資（整數），沒寫填 null。
 6. responsibilities：最多 5 項工作內容，每項 40 字以內。
 7. summary：繁體中文，60 字以內，說明這份工作在做什麼。

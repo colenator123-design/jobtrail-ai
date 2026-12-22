@@ -41,7 +41,13 @@ def test_create_job_runs_analysis_against_profile(client, sample_jd):
     assert job["status"] == "saved"
     assert analysis["provider"] == "rules"
     assert {"Python", "FastAPI", "n8n"} <= set(analysis["gap"]["matched_required"])
-    assert "Dify" in analysis["gap"]["missing_required"]
+    # "n8n, Make, 或 Dify" is one requirement and n8n covers it
+    assert "Dify" not in analysis["gap"]["missing_required"]
+    assert {"options": ["n8n", "Make", "Dify"], "matched": ["n8n"], "level": "required"} in (
+        analysis["gap"]["alternative_groups"]
+    )
+    assert "Communication" in analysis["gap"]["soft_skills"]
+    assert "Communication" not in analysis["gap"]["missing_required"]
     assert 0 < analysis["gap"]["score"] < 100
     assert analysis["gap"]["experience"]["meets_requirement"] is False
     assert analysis["interview_prep"]["questions"]
@@ -137,7 +143,7 @@ def test_llm_provider_is_recorded(client, sample_jd):
 
     analysis = job["latest_analysis"]
     assert analysis["provider"] == "fake:test-model"
-    assert analysis["prompt_version"] == "jd-extract-v1"
+    assert analysis["prompt_version"] == "jd-extract-v2"
     assert analysis["interview_prep"]["source"] == "fake:test-model"
 
 

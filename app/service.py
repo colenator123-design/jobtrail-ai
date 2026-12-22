@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app import time_utils
 from app.config import Settings, get_settings
+from app.context import sanitize
 from app.extraction import extract_job
 from app.llm import LLMClient
 from app.matching import build_interview_prep, compute_gap
@@ -148,7 +149,9 @@ def analyze_job(
         job.title = extraction.title
 
     profile = get_profile(session)
-    gap = compute_gap(extraction, profile.skills, profile.years_experience)
+    gap = compute_gap(
+        extraction, profile.skills, profile.years_experience, jd_text=sanitize(job.jd_text)[0]
+    )
     # If extraction already fell back to rules, don't wait on the model a second time.
     prep_client = None if outcome.fallback_used else llm
     prep = build_interview_prep(extraction, gap, prep_client)
