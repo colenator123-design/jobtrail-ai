@@ -81,6 +81,8 @@ def job_card(job: Job) -> dict[str, Any]:
             lines.append(f"✅ 已具備：{'、'.join(gap['matched_required'])}")
         if gap.get("missing_required"):
             lines.append(f"⚠️ 缺少：{'、'.join(gap['missing_required'])}")
+        if gap.get("matched_nice_to_have"):
+            lines.append(f"➕ 加分技能：{'、'.join(gap['matched_nice_to_have'])}")
         questions = analysis.interview_prep.get("questions", [])[:2]
         if questions:
             lines.append("面試準備：")

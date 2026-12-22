@@ -15,6 +15,36 @@
 
 ---
 
+## 實際運作畫面
+
+以下截圖都來自本機實際執行（Docker Compose＋n8n 3.7.4＋本機 Ollama `qwen3:1.7b`），職缺資料使用虛構公司。所有截圖在 [docs/screenshots/](docs/screenshots/)。
+
+| 手機填表收職缺 | n8n 執行成功（表單 → AI 分析 → 通知） |
+|---|---|
+| <img src="docs/screenshots/01_n8n_form_mobile.png" width="260"> | <img src="docs/screenshots/06_n8n_intake_execution.png" width="560"> |
+
+**通知內容**：符合度由程式計算，面試題由 LLM 產生
+
+<img src="docs/screenshots/15_notification_card.png" width="720">
+
+**每日追蹤提醒**：判斷有待辦才送出
+
+<img src="docs/screenshots/07_n8n_daily_execution.png" width="720">
+
+**FastMCP**：AI Agent 透過工具操作，違規的狀態變更會被拒絕
+
+<img src="docs/screenshots/14_mcp_session.png" width="720">
+
+**Prompt 評估**：真模型（混合抽取）對照只用規則
+
+<img src="docs/screenshots/11_eval_results.png" width="720">
+
+**CI/CD**：GitHub Actions 全部通過
+
+<img src="docs/screenshots/13_github_actions.png" width="720">
+
+---
+
 ## 對應職缺能力
 
 | 職缺要求 | 本專案的實作 |

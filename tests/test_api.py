@@ -148,6 +148,7 @@ def test_card_message(client, sample_jd):
     assert card["has_items"]
     assert "測試公司" in card["content"]
     assert "缺少" in card["content"]
+    assert "➕ 加分技能：Docker" in card["content"]
     assert "https://example.com/jobs/1" in card["content"]
 
 
