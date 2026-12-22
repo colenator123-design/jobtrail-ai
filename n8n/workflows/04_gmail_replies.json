@@ -5,7 +5,7 @@
   "nodes": [
     {
       "id": "63ec2b5d-6c21-5496-93e8-3730504fdaa2",
-      "name": "每小時 :45",
+      "name": "每 2 小時（:45）",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
       "position": [
@@ -17,7 +17,7 @@
           "interval": [
             {
               "field": "cronExpression",
-              "expression": "45 * * * *"
+              "expression": "45 */2 * * *"
             }
           ]
         }
@@ -246,17 +246,6 @@
     }
   ],
   "connections": {
-    "每小時 :45": {
-      "main": [
-        [
-          {
-            "node": "取得追蹤網域",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
     "手動執行": {
       "main": [
         [
@@ -350,6 +339,17 @@
         [
           {
             "node": "傳到 Discord",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "每 2 小時（:45）": {
+      "main": [
+        [
+          {
+            "node": "取得追蹤網域",
             "type": "main",
             "index": 0
           }

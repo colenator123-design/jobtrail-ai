@@ -26,6 +26,7 @@
 - [為什麼做這個](#為什麼做這個)
 - [實際運作畫面](#實際運作畫面)
 - [系統架構](#系統架構)
+- [新手完整教學](docs/beginner_guide.md)
 - [AI 管線](#ai-管線不是呼叫一次-llm)
 - [Prompt 評估](#用評估資料集驅動-prompt-迭代)
 - [快速開始](#快速開始)
@@ -82,6 +83,8 @@
 ---
 
 ## 系統架構
+
+> 第一次接觸後端、資料庫或 Docker？請先看[新手完整教學](docs/beginner_guide.md)。裡面從名詞、分層架構、技術選型、啟動到讀程式順序逐步說明。
 
 ```mermaid
 flowchart LR
@@ -199,7 +202,7 @@ docker compose restart n8n
 | `01_job_intake` | n8n 表單（手機也能填） | `POST /api/jobs` → `GET /api/jobs/{id}/card` → Discord |
 | `02_daily_followups` | 每天 09:00 | `GET /api/digest/daily` → 有待辦才發送 |
 | `03_weekly_report` | 每週一 09:30 | `GET /api/digest/weekly` → Discord |
-| `04_gmail_replies` | 每小時 :45（預設不啟用） | Gmail 只讀標頭 → 只留追蹤網域 → `POST /api/email/receipts` → 有新信才發送 |
+| `04_gmail_replies` | 每 2 小時的 :45（連接 Google 後才能啟用） | Gmail 只讀標頭 → 只留追蹤網域 → `POST /api/email/receipts` → 有新信才發送 |
 
 - 工作流 JSON 有固定的 ID，重複匯入只會更新，不會產生重複的工作流。
 - 工作流透過 `$env` 讀取 `JOBTRAIL_API_URL`、`JOBTRAIL_API_KEY`、`DISCORD_WEBHOOK_URL`。
