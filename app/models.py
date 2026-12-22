@@ -23,7 +23,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db import Base
 
 JOB_STATUSES = ("saved", "applied", "interviewing", "offer", "rejected", "withdrawn")
-EVENT_KINDS = ("created", "status", "note", "followup")
+EVENT_KINDS = ("created", "status", "note", "followup", "email")
 
 
 def _in_list(column: str, values: tuple[str, ...]) -> str:
@@ -114,3 +114,28 @@ class JobEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
     job: Mapped[Job] = relationship(back_populates="events")
+
+
+class EmailWatch(Base):
+    """Sender domains the Gmail workflow may report. Mail from any other domain
+    is dropped inside n8n and never reaches the API."""
+
+    __tablename__ = "email_watch"
+
+    domain: Mapped[str] = mapped_column(String(120), primary_key=True)
+    company_keyword: Mapped[str] = mapped_column(String(120))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class EmailReceipt(Base):
+    """One processed message, for de-duplication. Stores a hash of the Gmail id
+    and a category, never the subject, body or full sender address."""
+
+    __tablename__ = "email_receipts"
+
+    id_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"))
+    from_domain: Mapped[str] = mapped_column(String(120))
+    category: Mapped[str] = mapped_column(String(20))
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

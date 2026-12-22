@@ -9,10 +9,13 @@ from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, R
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
-from app import db, digest, service
+from app import db, digest, email_inbox, service
 from app.config import get_settings
 from app.llm import LLMClient, get_llm_client
 from app.schemas import (
+    EmailReceiptsIn,
+    EmailWatchIn,
+    EmailWatchOut,
     FollowUp,
     JobCreate,
     JobDetailOut,
@@ -35,6 +38,11 @@ app = FastAPI(
 @app.exception_handler(service.NotFoundError)
 async def _not_found(_: Request, exc: service.NotFoundError) -> JSONResponse:
     return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+
+@app.exception_handler(email_inbox.EmailWatchError)
+async def _bad_watch(_: Request, exc: email_inbox.EmailWatchError) -> JSONResponse:
+    return JSONResponse(status_code=422, content={"detail": str(exc)})
 
 
 @app.exception_handler(service.InvalidTransitionError)
@@ -151,6 +159,34 @@ def weekly_digest(session: SessionDep):
 @api.get("/stats", tags=["automation"])
 def stats(session: SessionDep) -> dict:
     return service.pipeline_stats(session)
+
+
+def _watch_out(session: Session) -> EmailWatchOut:
+    entries = email_inbox.list_watch(session)
+    return EmailWatchOut(
+        domains=[w.domain for w in entries],
+        entries=[{"domain": w.domain, "company": w.company_keyword} for w in entries],
+    )
+
+
+@api.get("/email/watch", response_model=EmailWatchOut, tags=["email"])
+def read_email_watch(session: SessionDep):
+    """Sender domains the Gmail workflow is allowed to report."""
+    return _watch_out(session)
+
+
+@api.put("/email/watch", response_model=EmailWatchOut, tags=["email"])
+def write_email_watch(data: EmailWatchIn, session: SessionDep):
+    """Replace the watch list. Personal mailbox and job-board domains are refused."""
+    email_inbox.replace_watch(session, [e.model_dump() for e in data.entries])
+    return _watch_out(session)
+
+
+@api.post("/email/receipts", tags=["email"])
+def email_receipts(data: EmailReceiptsIn, session: SessionDep) -> dict:
+    """Called by n8n with sender domain, subject and date of watched mail.
+    The subject is only classified, never stored."""
+    return email_inbox.process_receipts(session, [m.model_dump() for m in data.messages])
 
 
 app.include_router(api)

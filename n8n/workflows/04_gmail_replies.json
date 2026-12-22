@@ -1,0 +1,372 @@
+{
+  "id": "jobtrailGmail004",
+  "name": "JobTrail｜Gmail 回信偵測",
+  "active": false,
+  "nodes": [
+    {
+      "id": "63ec2b5d-6c21-5496-93e8-3730504fdaa2",
+      "name": "每小時 :45",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "45 * * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "a11bee0a-59f9-5ed0-8040-3a4378f8999b",
+      "name": "手動執行",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "2a2cdfbe-e509-554a-a83d-6331cec6fc75",
+      "name": "取得追蹤網域",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        100
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.JOBTRAIL_API_URL }}/api/email/watch",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{ $env.JOBTRAIL_API_KEY }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b76cafc0-372f-5e21-a2c9-104e956a31ad",
+      "name": "有追蹤網域？",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        480,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "e8ca30ad-c304-5425-b4eb-73df9121b8da",
+              "leftValue": "={{ $json.domains.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "45cf0a63-41c0-5b7a-b995-3e890da76c4c",
+      "name": "列出最新信件（只取 ID）",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages?labelIds=INBOX&maxResults=25",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleOAuth2Api",
+        "options": {}
+      }
+    },
+    {
+      "id": "dbf40817-0b87-5535-bfda-87c70f69418b",
+      "name": "整理信件 ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Gmail list only returns ids; keep the newest 25.\nconst messages = $input.first().json.messages || [];\nreturn messages.slice(0, 25).map(m => ({ json: { id: m.id } }));"
+      }
+    },
+    {
+      "id": "20c24bb3-69c9-5ce9-a34d-4f5f8a6b08cc",
+      "name": "讀取寄件者與主旨",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "=https://gmail.googleapis.com/gmail/v1/users/me/messages/{{ $json.id }}?format=metadata&metadataHeaders=From&metadataHeaders=Subject",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleOAuth2Api",
+        "options": {}
+      }
+    },
+    {
+      "id": "74bcef1b-b4eb-5a2a-9d75-8850d58d7bdc",
+      "name": "只保留追蹤網域",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Privacy filter: only mail from watched company domains leaves n8n.\n// Forwarded per message: id, sender domain (not the address or name), subject, date.\nconst domains = $('取得追蹤網域').first().json.domains.map(d => d.toLowerCase());\nconst keep = [];\nfor (const item of $input.all()) {\n  const m = item.json;\n  const headers = Object.fromEntries(\n    (m.payload?.headers || []).map(h => [h.name.toLowerCase(), h.value])\n  );\n  const match = /@([A-Za-z0-9.-]+)>?\\s*$/.exec(headers.from || '');\n  if (!match) continue;\n  const domain = match[1].toLowerCase();\n  if (!domains.some(d => domain === d || domain.endsWith('.' + d))) continue;\n  keep.push({\n    message_id: m.id,\n    from_domain: domain,\n    subject: (headers.subject || '').slice(0, 300),\n    received_at: new Date(Number(m.internalDate)).toISOString(),\n  });\n}\nreturn keep.length ? [{ json: { messages: keep } }] : [];"
+      }
+    },
+    {
+      "id": "c996ec38-a9fb-5985-a798-e1c57911af5c",
+      "name": "送到 JobTrail",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1680,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.JOBTRAIL_API_URL }}/api/email/receipts",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{ $env.JOBTRAIL_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ messages: $json.messages }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "dd042c02-a0b2-59a0-b9fc-ba03ef36147d",
+      "name": "有新信件？",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "dc6f3084-85d7-57eb-916a-7dc06e7685b8",
+              "leftValue": "={{ $json.has_items }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "aaf8f0a1-b649-56cc-ba69-6e4c9a37474a",
+      "name": "傳到 Discord",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2160,
+        -100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.DISCORD_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ content: $json.content, allowed_mentions: { parse: [] } }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "0a2c62d4-b001-52af-b0b5-10ad349aa79c",
+      "name": "隱私說明",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        700,
+        220
+      ],
+      "parameters": {
+        "width": 760,
+        "height": 220,
+        "content": "## 隱私設計\n- Google 權限只用 **gmail.metadata**：看得到寄件者、主旨、日期，**技術上讀不到信件內文**\n- 不是追蹤網域的信，在「只保留追蹤網域」就被丟掉，不會送到 API\n- 送給 API 的只有寄件**網域**（不含姓名與完整信箱）；主旨只用來分類，不會存\n- 這個工作流不儲存執行紀錄（Settings → 不保存成功／失敗的執行資料）"
+      }
+    }
+  ],
+  "connections": {
+    "每小時 :45": {
+      "main": [
+        [
+          {
+            "node": "取得追蹤網域",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "手動執行": {
+      "main": [
+        [
+          {
+            "node": "取得追蹤網域",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "取得追蹤網域": {
+      "main": [
+        [
+          {
+            "node": "有追蹤網域？",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "有追蹤網域？": {
+      "main": [
+        [
+          {
+            "node": "列出最新信件（只取 ID）",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "列出最新信件（只取 ID）": {
+      "main": [
+        [
+          {
+            "node": "整理信件 ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "整理信件 ID": {
+      "main": [
+        [
+          {
+            "node": "讀取寄件者與主旨",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "讀取寄件者與主旨": {
+      "main": [
+        [
+          {
+            "node": "只保留追蹤網域",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "只保留追蹤網域": {
+      "main": [
+        [
+          {
+            "node": "送到 JobTrail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "送到 JobTrail": {
+      "main": [
+        [
+          {
+            "node": "有新信件？",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "有新信件？": {
+      "main": [
+        [
+          {
+            "node": "傳到 Discord",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Taipei",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {}
+}

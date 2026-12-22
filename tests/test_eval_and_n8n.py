@@ -28,7 +28,7 @@ def _routes() -> set[tuple[str, str]]:
 
 
 def test_n8n_workflows_are_wired_and_call_real_endpoints():
-    assert len(WORKFLOWS) == 3
+    assert len(WORKFLOWS) == 4
     routes = _routes()
     for path in WORKFLOWS:
         workflow = json.loads(path.read_text())
@@ -54,3 +54,24 @@ def test_discord_messages_disable_mentions():
         for node in json.loads(path.read_text())["nodes"]:
             if "DISCORD_WEBHOOK_URL" in node["parameters"].get("url", ""):
                 assert "allowed_mentions" in node["parameters"]["jsonBody"]
+
+
+def test_gmail_workflow_privacy_settings():
+    workflow = json.loads((ROOT / "n8n" / "workflows" / "04_gmail_replies.json").read_text())
+    assert workflow["active"] is False  # stays off until the user connects Google
+    settings = workflow["settings"]
+    assert settings["saveDataSuccessExecution"] == "none"
+    assert settings["saveDataErrorExecution"] == "none"
+    assert settings["saveManualExecutions"] is False
+
+    nodes = {node["name"]: node for node in workflow["nodes"]}
+    gmail = [n for n in nodes.values() if "gmail.googleapis.com" in n["parameters"].get("url", "")]
+    assert len(gmail) == 2
+    for node in gmail:
+        assert node["parameters"]["method"] == "GET"  # read-only calls
+        assert node["parameters"]["nodeCredentialType"] == "googleOAuth2Api"
+    assert "format=metadata" in nodes["讀取寄件者與主旨"]["parameters"]["url"]
+
+    code = nodes["只保留追蹤網域"]["parameters"]["jsCode"]
+    assert "domains.some" in code  # unwatched senders are dropped inside n8n
+    assert "from_domain: domain" in code and "headers.from," not in code

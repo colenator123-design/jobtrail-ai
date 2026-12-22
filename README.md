@@ -18,7 +18,8 @@
 - **LLM 的輸出要經過驗證才能存**：JSON Schema 限制輸出格式、驗證失敗就重試、對照職缺原文去掉模型編造的內容、過濾 prompt injection、模型失敗時自動改用規則。
 - **用評估資料集改進 Prompt**：技能抽取的 F1 從 0 → 0.64 → 0.98，每一步都有量測，品質門檻也放進 CI。
 - **同一套規則，三種入口**：n8n（排程與通知）、REST API、FastMCP（AI Agent）共用同一個 service 層，誰都不能繞過狀態規則。
-- **可以部署的工程品質**：PostgreSQL＋Alembic migration、61 個測試（覆蓋率 94%）、Trivy 安全掃描、容器 smoke test，通過後自動發布映像檔到 GHCR。
+- **Gmail 回信偵測，隱私優先**：只申請 `gmail.metadata` 權限（讀不到內文），非追蹤公司的信在 n8n 就丟掉，主旨分類完就不保留（[設定與隱私設計](docs/gmail_setup.md)）。
+- **可以部署的工程品質**：PostgreSQL＋Alembic migration、89 個測試（覆蓋率 95%）、Trivy 安全掃描、容器 smoke test，通過後自動發布映像檔到 GHCR。
 
 ## 目錄
 
@@ -198,11 +199,13 @@ docker compose restart n8n
 | `01_job_intake` | n8n 表單（手機也能填） | `POST /api/jobs` → `GET /api/jobs/{id}/card` → Discord |
 | `02_daily_followups` | 每天 09:00 | `GET /api/digest/daily` → 有待辦才發送 |
 | `03_weekly_report` | 每週一 09:30 | `GET /api/digest/weekly` → Discord |
+| `04_gmail_replies` | 每小時 :45（預設不啟用） | Gmail 只讀標頭 → 只留追蹤網域 → `POST /api/email/receipts` → 有新信才發送 |
 
 - 工作流 JSON 有固定的 ID，重複匯入只會更新，不會產生重複的工作流。
 - 工作流透過 `$env` 讀取 `JOBTRAIL_API_URL`、`JOBTRAIL_API_KEY`、`DISCORD_WEBHOOK_URL`。
 - 表單網址是 `http://localhost:5678/form/38d98104-bb0a-532e-90a3-9f4a3477ec19`。
-- 每日和每週工作流另外有「手動執行」節點，方便在介面上測試。
+- 每日、每週和 Gmail 工作流另外有「手動執行」節點，方便在介面上測試。
+- Gmail 工作流需要先連接 Google 帳號才能啟用，步驟見 [Gmail 設定與隱私設計](docs/gmail_setup.md)。
 - CI 會檢查節點之間的連線，以及工作流呼叫的 API 路徑都存在於 OpenAPI 文件中。
 
 ### 3. 連接 Claude（MCP）
@@ -269,6 +272,8 @@ uv run python scripts/run_eval.py --provider ollama   # 真模型評估
 | GET | `/api/followups/due` | 今日待追蹤 |
 | GET | `/api/digest/daily`、`/api/digest/weekly` | 給 n8n 轉送的訊息 |
 | GET | `/api/stats` | 流程成效指標 |
+| GET, PUT | `/api/email/watch` | 要追蹤來信的公司網域（拒絕個人信箱與求職平台網域） |
+| POST | `/api/email/receipts` | n8n 送來追蹤網域的來信；主旨只用來分類，不會儲存 |
 
 設定 `JOBTRAIL_API_KEY` 後，所有 `/api/*` 請求都必須帶 `X-API-Key`，比對使用 constant-time compare。
 
@@ -311,13 +316,14 @@ app/
   llm.py           LLM client 介面（Ollama 實作、受限輸出用的 schema）
   skills.py        技能字典與別名
   digest.py        給 n8n 的通知文字
+  email_inbox.py   Gmail 回信：網域白名單、主旨分類、去重（不存主旨）
   models.py / db.py  SQLAlchemy 2.0 模型與連線
 migrations/        Alembic
 n8n/workflows/     可匯入的 n8n 工作流
 evals/             評估資料集
 scripts/run_eval.py
-tests/             61 個測試（使用真的 PostgreSQL）
-docs/              流程再造說明、截圖
+tests/             89 個測試（使用真的 PostgreSQL）
+docs/              流程再造說明、Gmail 設定與隱私設計、截圖
 ```
 
 ---
@@ -330,6 +336,7 @@ docs/              流程再造說明、截圖
 | 評估資料集只有 8 題，而且是乾淨的範例（真實職缺測出的問題見上方） | 收集 30–50 份真實職缺重新標註，加入評估資料集 |
 | 不爬取求職網站，由使用者貼上職缺內容 | 維持這個做法，避免違反網站的服務條款；可以加瀏覽器擴充功能一鍵送出 |
 | Prompt injection 只能降低風險：目前三層防護（過濾可疑句子、system prompt 宣告職缺內容是資料、輸出對照原文） | 增加攻擊測試資料集 |
+| Gmail 偵測每次只看最新 25 封，主旨用關鍵字分類 | 用本機 LLM 分類主旨，並加入評估資料集 |
 | MCP 的 HTTP 模式沒有身分驗證，預設只監聽 127.0.0.1 | 加上 token 驗證後再開放 Dify 等外部平台連線 |
 | 只有健康檢查與 log | 加上 Prometheus metrics、AI 降級率告警 |
 | 1.7B 模型產生的面試題偶爾有錯字 | 評估換成 4B 模型的品質與速度 |

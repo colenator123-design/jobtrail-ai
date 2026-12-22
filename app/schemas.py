@@ -6,7 +6,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl, field_validator
 
 JobStatus = Literal["saved", "applied", "interviewing", "offer", "rejected", "withdrawn"]
 
@@ -119,3 +119,32 @@ class TextMessage(BaseModel):
     has_items: bool
     count: int
     content: str
+
+
+class EmailWatchEntry(BaseModel):
+    domain: str = Field(min_length=4, max_length=120, examples=["phison.com"])
+    company: str = Field(
+        min_length=1, max_length=120, description="比對職缺公司名稱的關鍵字", examples=["群聯"]
+    )
+
+
+class EmailWatchIn(BaseModel):
+    entries: list[EmailWatchEntry] = Field(default_factory=list, max_length=50)
+
+
+class EmailWatchOut(BaseModel):
+    domains: list[str]
+    entries: list[EmailWatchEntry]
+
+
+class EmailMessageIn(BaseModel):
+    """Only what the n8n workflow forwards: never the body or the full address."""
+
+    message_id: str = Field(min_length=1, max_length=200)
+    from_domain: str = Field(min_length=3, max_length=255)
+    subject: str | None = Field(default=None, max_length=500, description="只用來分類，不會儲存")
+    received_at: AwareDatetime
+
+
+class EmailReceiptsIn(BaseModel):
+    messages: list[EmailMessageIn] = Field(max_length=100)

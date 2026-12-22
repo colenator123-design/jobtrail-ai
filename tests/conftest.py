@@ -90,7 +90,9 @@ def clean_tables() -> Iterator[None]:
     yield
     with db.get_engine().begin() as conn:
         conn.execute(
-            text("TRUNCATE job_events, job_analyses, jobs, profile RESTART IDENTITY CASCADE")
+            text(
+                "TRUNCATE email_receipts, email_watch, job_events, job_analyses, jobs, profile RESTART IDENTITY CASCADE"
+            )
         )
 
 
