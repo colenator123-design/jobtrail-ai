@@ -1,0 +1,121 @@
+"""API request/response shapes (Pydantic). Invalid input is rejected with 422
+before it reaches the service layer."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
+
+JobStatus = Literal["saved", "applied", "interviewing", "offer", "rejected", "withdrawn"]
+
+
+class ProfileIn(BaseModel):
+    display_name: str = Field(default="我", min_length=1, max_length=80)
+    skills: list[str] = Field(default_factory=list, max_length=100)
+    years_experience: int | None = Field(default=None, ge=0, le=60)
+
+    @field_validator("skills")
+    @classmethod
+    def _clean_skills(cls, skills: list[str]) -> list[str]:
+        cleaned = [s.strip() for s in skills if s.strip()]
+        if any(len(s) > 60 for s in cleaned):
+            raise ValueError("each skill must be at most 60 characters")
+        return list(dict.fromkeys(cleaned))
+
+
+class ProfileOut(ProfileIn):
+    model_config = ConfigDict(from_attributes=True)
+
+    updated_at: datetime | None = None
+
+
+class JobCreate(BaseModel):
+    jd_text: str = Field(min_length=20, max_length=30_000, description="Pasted job description")
+    company: str | None = Field(default=None, max_length=120)
+    title: str | None = Field(default=None, max_length=160)
+    url: HttpUrl | None = None
+    source: str | None = Field(
+        default=None, max_length=40, examples=["104", "linkedin", "n8n-form"]
+    )
+    status: Literal["saved", "applied"] = "saved"
+    analyze: bool = True
+
+    @field_validator("company", "title", "source")
+    @classmethod
+    def _blank_to_none(cls, value: str | None) -> str | None:
+        return value.strip() or None if value is not None else None
+
+
+class StatusChange(BaseModel):
+    status: JobStatus
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class NoteIn(BaseModel):
+    note: str = Field(min_length=1, max_length=2000)
+    kind: Literal["note", "followup"] = "note"
+
+
+class EventOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    kind: str
+    from_status: str | None
+    to_status: str | None
+    note: str | None
+    created_at: datetime
+
+
+class AnalysisOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    extraction: dict[str, Any]
+    gap: dict[str, Any]
+    interview_prep: dict[str, Any]
+    provider: str
+    prompt_version: str
+    fallback_used: bool
+    warnings: list[str]
+    context_stats: dict[str, Any]
+    created_at: datetime
+
+
+class JobOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    company: str
+    title: str
+    url: str | None
+    source: str | None
+    status: JobStatus
+    created_at: datetime
+    applied_at: datetime | None
+    last_activity_at: datetime
+    latest_analysis: AnalysisOut | None = None
+
+
+class JobDetailOut(JobOut):
+    jd_text: str
+    events: list[EventOut] = []
+
+
+class FollowUp(BaseModel):
+    job_id: int
+    company: str
+    title: str
+    status: JobStatus
+    days_idle: int
+    action: str
+
+
+class TextMessage(BaseModel):
+    """Ready-to-send text for n8n -> Discord/Slack/LINE."""
+
+    has_items: bool
+    count: int
+    content: str

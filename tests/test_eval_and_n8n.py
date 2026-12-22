@@ -1,0 +1,56 @@
+import json
+import re
+from pathlib import Path
+
+from app.main import app
+from scripts.run_eval import DEFAULT_CASES, evaluate
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = sorted((ROOT / "n8n" / "workflows").glob("*.json"))
+
+
+def test_rules_extraction_quality_gate():
+    """Regression guard for the dictionary/rules layer (the LLM-free floor)."""
+    report = evaluate(json.loads(DEFAULT_CASES.read_text()), client=None, token_budget=1500)
+    assert report["f1"] >= 0.9
+    assert report["years_accuracy"] == 1.0
+    injection = next(d for d in report["details"] if d["id"] == "injection-zh")
+    assert "rust" not in injection["extra"]
+
+
+def _routes() -> set[tuple[str, str]]:
+    # The OpenAPI document is the public contract n8n depends on.
+    return {
+        (method.upper(), path)
+        for path, operations in app.openapi()["paths"].items()
+        for method in operations
+    }
+
+
+def test_n8n_workflows_are_wired_and_call_real_endpoints():
+    assert len(WORKFLOWS) == 3
+    routes = _routes()
+    for path in WORKFLOWS:
+        workflow = json.loads(path.read_text())
+        names = [node["name"] for node in workflow["nodes"]]
+        assert len(names) == len(set(names)), path.name
+        for source, outputs in workflow["connections"].items():
+            assert source in names
+            targets = [t["node"] for branch in outputs["main"] for t in branch]
+            assert set(targets) <= set(names), path.name
+
+        for node in workflow["nodes"]:
+            url = node["parameters"].get("url", "")
+            if "JOBTRAIL_API_URL" not in url:
+                continue
+            api_path = re.sub(r"\{\{\s*\$json\.(\w+)\s*\}\}", r"{\1}", url.split("}}", 1)[1])
+            api_path = api_path.replace("{id}", "{job_id}")
+            assert (node["parameters"]["method"], api_path) in routes, f"{path.name}: {api_path}"
+            assert node["parameters"]["sendHeaders"], "API calls must send X-API-Key"
+
+
+def test_discord_messages_disable_mentions():
+    for path in WORKFLOWS:
+        for node in json.loads(path.read_text())["nodes"]:
+            if "DISCORD_WEBHOOK_URL" in node["parameters"].get("url", ""):
+                assert "allowed_mentions" in node["parameters"]["jsonBody"]

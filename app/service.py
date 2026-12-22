@@ -1,0 +1,293 @@
+"""Business rules. FastAPI routes, the FastMCP server and n8n (via the API)
+all go through these functions, so there is exactly one implementation of
+each rule."""
+
+from __future__ import annotations
+
+from collections import Counter
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload
+
+from app import time_utils
+from app.config import Settings, get_settings
+from app.extraction import extract_job
+from app.llm import LLMClient
+from app.matching import build_interview_prep, compute_gap
+from app.models import Job, JobAnalysis, JobEvent, Profile
+from app.schemas import JobCreate, ProfileIn
+
+# Which status changes are allowed. Anything else is a 409, so a typo in n8n or
+# an over-eager AI agent can't jump an application from "saved" to "offer".
+TRANSITIONS: dict[str, frozenset[str]] = {
+    "saved": frozenset({"applied", "withdrawn"}),
+    "applied": frozenset({"interviewing", "offer", "rejected", "withdrawn"}),
+    "interviewing": frozenset({"interviewing", "offer", "rejected", "withdrawn"}),
+    "offer": frozenset({"withdrawn"}),
+    "rejected": frozenset(),
+    "withdrawn": frozenset(),
+}
+ACTIVE_STATUSES = ("saved", "applied", "interviewing")
+RESPONDED_STATUSES = ("interviewing", "offer", "rejected")
+
+
+class NotFoundError(LookupError):
+    pass
+
+
+class InvalidTransitionError(ValueError):
+    pass
+
+
+# --- profile -----------------------------------------------------------------
+
+
+def get_profile(session: Session) -> Profile:
+    profile = session.get(Profile, 1)
+    if profile is None:
+        profile = Profile(id=1, display_name="我", skills=[], years_experience=None)
+        session.add(profile)
+        session.flush()
+    return profile
+
+
+def update_profile(session: Session, data: ProfileIn, now: datetime | None = None) -> Profile:
+    profile = get_profile(session)
+    profile.display_name = data.display_name
+    profile.skills = data.skills
+    profile.years_experience = data.years_experience
+    profile.updated_at = now or time_utils.now()
+    session.flush()
+    return profile
+
+
+# --- jobs --------------------------------------------------------------------
+
+
+def _job_query():
+    return select(Job).options(selectinload(Job.analyses), selectinload(Job.events))
+
+
+def get_job(session: Session, job_id: int, *, for_update: bool = False) -> Job:
+    query = _job_query().where(Job.id == job_id)
+    if for_update:
+        # Row lock: the API, the MCP server and n8n may update the same job at once.
+        query = query.with_for_update(of=Job)
+    job = session.scalars(query).first()
+    if job is None:
+        raise NotFoundError(f"job {job_id} not found")
+    return job
+
+
+def list_jobs(session: Session, status: str | None = None, limit: int = 100) -> list[Job]:
+    query = _job_query().order_by(Job.last_activity_at.desc()).limit(limit)
+    if status:
+        query = query.where(Job.status == status)
+    return list(session.scalars(query))
+
+
+def create_job(
+    session: Session,
+    data: JobCreate,
+    llm: LLMClient | None,
+    settings: Settings | None = None,
+    now: datetime | None = None,
+) -> Job:
+    settings = settings or get_settings()
+    now = now or time_utils.now()
+    job = Job(
+        company=data.company or "未填公司",
+        title=data.title or "未填職稱",
+        url=str(data.url) if data.url else None,
+        source=data.source,
+        jd_text=data.jd_text.strip(),
+        status=data.status,
+        created_at=now,
+        applied_at=now if data.status == "applied" else None,
+        last_activity_at=now,
+    )
+    job.events.append(
+        JobEvent(kind="created", to_status=data.status, note=data.source, created_at=now)
+    )
+    session.add(job)
+    session.flush()
+    if data.analyze:
+        analyze_job(
+            session, job, llm, settings, now, company_hint=data.company, title_hint=data.title
+        )
+    return job
+
+
+def analyze_job(
+    session: Session,
+    job: Job,
+    llm: LLMClient | None,
+    settings: Settings | None = None,
+    now: datetime | None = None,
+    *,
+    company_hint: str | None = None,
+    title_hint: str | None = None,
+) -> JobAnalysis:
+    settings = settings or get_settings()
+    now = now or time_utils.now()
+    outcome = extract_job(
+        job.jd_text,
+        client=llm,
+        token_budget=settings.jd_token_budget,
+        company_hint=company_hint,
+        title_hint=title_hint,
+    )
+    extraction = outcome.extraction
+
+    # Fill placeholders with what the model found, never overwrite user input.
+    if job.company == "未填公司" and extraction.company:
+        job.company = extraction.company
+    if job.title == "未填職稱" and extraction.title:
+        job.title = extraction.title
+
+    profile = get_profile(session)
+    gap = compute_gap(extraction, profile.skills, profile.years_experience)
+    # If extraction already fell back to rules, don't wait on the model a second time.
+    prep_client = None if outcome.fallback_used else llm
+    prep = build_interview_prep(extraction, gap, prep_client)
+
+    analysis = JobAnalysis(
+        extraction=extraction.model_dump(),
+        gap=gap,
+        interview_prep=prep,
+        provider=outcome.provider,
+        prompt_version=outcome.prompt_version,
+        fallback_used=outcome.fallback_used,
+        warnings=outcome.warnings,
+        context_stats=outcome.context,
+        created_at=now,
+    )
+    job.analyses.append(analysis)
+    session.flush()
+    return analysis
+
+
+def change_status(
+    session: Session,
+    job_id: int,
+    to_status: str,
+    note: str | None = None,
+    now: datetime | None = None,
+) -> Job:
+    now = now or time_utils.now()
+    job = get_job(session, job_id, for_update=True)
+    if to_status not in TRANSITIONS[job.status]:
+        allowed = ", ".join(sorted(TRANSITIONS[job.status])) or "（已結案，不能再變更）"
+        raise InvalidTransitionError(f"不能從 {job.status} 改成 {to_status}；目前允許：{allowed}")
+    job.events.append(
+        JobEvent(
+            kind="status", from_status=job.status, to_status=to_status, note=note, created_at=now
+        )
+    )
+    if to_status == "applied" and job.applied_at is None:
+        job.applied_at = now
+    job.status = to_status
+    job.last_activity_at = now
+    session.flush()
+    return job
+
+
+def add_note(
+    session: Session, job_id: int, note: str, kind: str = "note", now: datetime | None = None
+) -> Job:
+    now = now or time_utils.now()
+    job = get_job(session, job_id, for_update=True)
+    job.events.append(JobEvent(kind=kind, note=note, created_at=now))
+    job.last_activity_at = now
+    session.flush()
+    return job
+
+
+def delete_job(session: Session, job_id: int) -> None:
+    session.delete(get_job(session, job_id))
+    session.flush()
+
+
+# --- automation rules --------------------------------------------------------
+
+
+def due_followups(
+    session: Session, now: datetime | None = None, settings: Settings | None = None
+) -> list[dict[str, Any]]:
+    """Deterministic follow-up rules; n8n turns the result into a reminder."""
+    settings = settings or get_settings()
+    now = now or time_utils.now()
+    rules = {
+        "saved": (settings.followup_days_saved, "收藏 {d} 天還沒投遞：決定要投，或改成放棄"),
+        "applied": (settings.followup_days_applied, "投遞 {d} 天沒有回音：寄一封禮貌的進度詢問信"),
+        "interviewing": (
+            settings.followup_days_interviewing,
+            "面試後 {d} 天沒有消息：寄感謝信並詢問後續時程",
+        ),
+    }
+    jobs = session.scalars(
+        select(Job).where(Job.status.in_(ACTIVE_STATUSES)).order_by(Job.last_activity_at)
+    )
+    due = []
+    for job in jobs:
+        threshold, template = rules[job.status]
+        idle = time_utils.days_between(job.last_activity_at, now)
+        if idle >= threshold:
+            due.append(
+                {
+                    "job_id": job.id,
+                    "company": job.company,
+                    "title": job.title,
+                    "status": job.status,
+                    "days_idle": idle,
+                    "action": template.format(d=idle),
+                }
+            )
+    return due
+
+
+def pipeline_stats(session: Session) -> dict[str, Any]:
+    """Funnel metrics: the numbers used to evaluate the reengineered process."""
+    jobs = list(session.scalars(_job_query()))
+    counts = Counter(job.status for job in jobs)
+    applied = [job for job in jobs if job.applied_at is not None]
+
+    response_days = []
+    responded = 0
+    for job in applied:
+        first = next(
+            (e for e in job.events if e.kind == "status" and e.to_status in RESPONDED_STATUSES),
+            None,
+        )
+        if first is not None:
+            responded += 1
+            response_days.append(time_utils.days_between(job.applied_at, first.created_at))
+
+    scores = [
+        job.latest_analysis.gap.get("score")
+        for job in applied
+        if job.latest_analysis and job.latest_analysis.gap.get("score") is not None
+    ]
+    analyses = [a for job in jobs for a in job.analyses]
+    missing = Counter(
+        skill
+        for job in jobs
+        if job.latest_analysis and job.status in ACTIVE_STATUSES
+        for skill in job.latest_analysis.gap.get("missing_required", [])
+    )
+    return {
+        "total": len(jobs),
+        "by_status": {status: counts.get(status, 0) for status in TRANSITIONS},
+        "applied_total": len(applied),
+        "response_rate": round(responded / len(applied), 3) if applied else None,
+        "avg_days_to_response": (
+            round(sum(response_days) / len(response_days), 1) if response_days else None
+        ),
+        "avg_match_score_applied": round(sum(scores) / len(scores), 1) if scores else None,
+        "ai_fallback_rate": (
+            round(sum(a.fallback_used for a in analyses) / len(analyses), 3) if analyses else None
+        ),
+        "top_missing_skills": [{"skill": skill, "jobs": n} for skill, n in missing.most_common(5)],
+    }

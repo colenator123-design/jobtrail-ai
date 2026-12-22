@@ -1,0 +1,140 @@
+name: CI / CD
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jobtrail-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JOBTRAIL_DATABASE_URL: postgresql+psycopg://jobtrail:jobtrail@localhost:5432/jobtrail_test
+  JOBTRAIL_TEST_DATABASE_URL: postgresql+psycopg://jobtrail:jobtrail@localhost:5432/jobtrail_test
+  JOBTRAIL_LLM_PROVIDER: rules
+
+jobs:
+  test:
+    name: Lint, migrations, tests, prompt eval
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: jobtrail
+          POSTGRES_PASSWORD: jobtrail
+          POSTGRES_DB: jobtrail_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U jobtrail -d jobtrail_test"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --frozen
+
+      - name: Lint and format
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+
+      - name: Migrations apply, match the models, and roll back
+        run: |
+          uv run alembic upgrade head
+          uv run alembic check
+          uv run alembic downgrade base
+          uv run alembic upgrade head
+
+      - name: Tests
+        run: uv run pytest --cov=app --cov-report=term-missing --cov-fail-under=85
+
+      - name: Prompt / extraction quality gate (rules layer)
+        run: uv run python scripts/run_eval.py --provider rules --min-f1 0.9 --out evals/reports/ci-rules.json
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: eval-report
+          path: evals/reports/
+          if-no-files-found: ignore
+
+  security:
+    name: Trivy scans and container smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Scan repository (dependencies, secrets, Dockerfile)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+
+      - name: Build image
+        run: docker build -t jobtrail-ai:local .
+
+      - name: Scan container image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: jobtrail-ai:local
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Smoke test (db + migrate + api)
+        env:
+          JOBTRAIL_LLM_PROVIDER: rules
+        run: |
+          docker compose up -d --no-build db migrate api
+          for i in $(seq 1 40); do
+            curl -sf http://localhost:8000/ready && break
+            sleep 2
+          done
+          curl -sf http://localhost:8000/ready
+          curl -sf -X POST http://localhost:8000/api/jobs \
+            -H 'content-type: application/json' \
+            -d '{"jd_text":"條件要求：\n熟悉 Python 與 FastAPI\n熟悉 n8n 工作流","company":"CI","title":"Smoke"}' \
+            | grep -q '"provider":"rules"'
+          curl -sf http://localhost:8000/api/digest/weekly | grep -q '本週新增 1 個職缺'
+
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+
+  publish:
+    name: Publish image to GHCR
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, security]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: docker/setup-qemu-action@v4.4.0
+      - uses: docker/setup-buildx-action@v4.4.1
+      - uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push (amd64 + arm64)
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}:${{ github.sha }}
+            ghcr.io/${{ github.repository }}:main
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

@@ -1,0 +1,169 @@
+{
+  "id": "jobtrailDaily002",
+  "name": "JobTrail｜每日追蹤提醒",
+  "nodes": [
+    {
+      "id": "449988a4-d2ee-56de-8900-d7f93d04de06",
+      "name": "每天 09:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "285a775e-82bd-595d-b0b1-692142dc2e90",
+      "name": "手動執行",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "b7da9e3b-83b9-52db-aaf3-3f2fbbc0d0d2",
+      "name": "取得今日追蹤清單",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        260,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.JOBTRAIL_API_URL }}/api/digest/daily",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{ $env.JOBTRAIL_API_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 180000
+        }
+      }
+    },
+    {
+      "id": "12eb1fda-5725-518f-b547-eaede929c6b6",
+      "name": "有需要追蹤？",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        520,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "324b0947-c3b0-5374-910e-4208d50b8a06",
+              "leftValue": "={{ $json.has_items }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "28d60511-1b7e-59f3-b975-d9b2b523f617",
+      "name": "傳到 Discord",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        -100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.DISCORD_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ content: $json.content, allowed_mentions: { parse: [] } }) }}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "每天 09:00": {
+      "main": [
+        [
+          {
+            "node": "取得今日追蹤清單",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "取得今日追蹤清單": {
+      "main": [
+        [
+          {
+            "node": "有需要追蹤？",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "有需要追蹤？": {
+      "main": [
+        [
+          {
+            "node": "傳到 Discord",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "手動執行": {
+      "main": [
+        [
+          {
+            "node": "取得今日追蹤清單",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Taipei"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "pinData": {}
+}

@@ -1,0 +1,182 @@
+{
+  "id": "jobtrailIntake01",
+  "name": "JobTrail｜職缺收件與 AI 分析",
+  "nodes": [
+    {
+      "id": "a9e9e123-2426-5a07-9c1d-94ccc15ddcd5",
+      "name": "職缺表單",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "38d98104-bb0a-532e-90a3-9f4a3477ec19",
+      "parameters": {
+        "formTitle": "新增職缺",
+        "formDescription": "貼上職缺內容，AI 會分析技能缺口並通知你",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "公司",
+              "requiredField": false
+            },
+            {
+              "fieldLabel": "職稱",
+              "requiredField": false
+            },
+            {
+              "fieldLabel": "網址",
+              "requiredField": false
+            },
+            {
+              "fieldLabel": "職缺內容",
+              "fieldType": "textarea",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "已投遞",
+              "fieldType": "dropdown",
+              "requiredField": true,
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "否"
+                  },
+                  {
+                    "option": "是"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "responseMode": "onReceived",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "formSubmittedText": "已收到，分析結果會傳到 Discord"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "bab38539-07bb-5ced-83fc-4f17dd54688c",
+      "name": "建立職缺並分析",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        260,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.JOBTRAIL_API_URL }}/api/jobs",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{ $env.JOBTRAIL_API_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 180000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ jd_text: $json['職缺內容'], company: $json['公司'] || null, title: $json['職稱'] || null, url: $json['網址'] || null, source: 'n8n-form', status: $json['已投遞'] === '是' ? 'applied' : 'saved' }) }}"
+      }
+    },
+    {
+      "id": "549c1206-a44e-5216-96af-6ebcee95d9ad",
+      "name": "取得通知卡片",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.JOBTRAIL_API_URL }}/api/jobs/{{ $json.id }}/card",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{ $env.JOBTRAIL_API_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 180000
+        }
+      }
+    },
+    {
+      "id": "28d60511-1b7e-59f3-b975-d9b2b523f617",
+      "name": "傳到 Discord",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.DISCORD_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ content: $json.content, allowed_mentions: { parse: [] } }) }}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "職缺表單": {
+      "main": [
+        [
+          {
+            "node": "建立職缺並分析",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "建立職缺並分析": {
+      "main": [
+        [
+          {
+            "node": "取得通知卡片",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "取得通知卡片": {
+      "main": [
+        [
+          {
+            "node": "傳到 Discord",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Taipei"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "pinData": {}
+}

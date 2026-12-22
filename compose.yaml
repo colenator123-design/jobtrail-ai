@@ -1,0 +1,92 @@
+# Local stack: PostgreSQL + migration job + API + n8n.
+# Ollama runs natively on the Mac (Metal GPU) and is reached via host.docker.internal.
+#
+#   cp .env.example .env
+#   docker compose up -d --build
+#
+# API docs: http://localhost:8000/docs   n8n: http://localhost:5678
+
+name: jobtrail
+
+x-app-env: &app-env
+  JOBTRAIL_DATABASE_URL: postgresql+psycopg://jobtrail:${POSTGRES_PASSWORD:-jobtrail}@db:5432/jobtrail
+  JOBTRAIL_API_KEY: ${JOBTRAIL_API_KEY:-}
+  JOBTRAIL_LLM_PROVIDER: ${JOBTRAIL_LLM_PROVIDER:-ollama}
+  OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+  OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3:1.7b}
+  JOBTRAIL_TIMEZONE: Asia/Taipei
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: jobtrail
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-jobtrail}
+      POSTGRES_DB: jobtrail
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jobtrail -d jobtrail"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # One-off job: apply Alembic migrations, then exit. The API only starts after it succeeds.
+  migrate:
+    image: jobtrail-ai:local
+    build: .
+    command: ["alembic", "upgrade", "head"]
+    environment: *app-env
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    image: jobtrail-ai:local
+    build: .
+    environment: *app-env
+    ports:
+      - "127.0.0.1:8000:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  n8n:
+    image: n8nio/n8n:${N8N_VERSION:-3.7.4}
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: db
+      DB_POSTGRESDB_DATABASE: n8n
+      DB_POSTGRESDB_USER: jobtrail
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD:-jobtrail}
+      GENERIC_TIMEZONE: Asia/Taipei
+      TZ: Asia/Taipei
+      # Workflows read these with {{ $env.NAME }}.
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      JOBTRAIL_API_URL: http://api:8000
+      JOBTRAIL_API_KEY: ${JOBTRAIL_API_KEY:-}
+      DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
+    ports:
+      - "127.0.0.1:5678:5678"
+    volumes:
+      - n8ndata:/home/node/.n8n
+      - ./n8n/workflows:/workflows:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      api:
+        condition: service_started
+
+volumes:
+  pgdata:
+  n8ndata:
