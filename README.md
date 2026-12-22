@@ -1,37 +1,72 @@
 # JobTrail AI｜求職投遞追蹤助理
 
+[![CI / CD](https://github.com/colenator123-design/jobtrail-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/colenator123-design/jobtrail-ai/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
+![FastMCP](https://img.shields.io/badge/FastMCP-4.x-6E56CF)
+![n8n](https://img.shields.io/badge/n8n-3.7-EA4B71?logo=n8n&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white)
+![Ollama](https://img.shields.io/badge/Ollama-qwen3:1.7b-000000?logo=ollama&logoColor=white)
+
 把「看職缺 → 比對技能 → 記錄投遞 → 記得追蹤」這段原本靠 Excel 和記憶的求職流程，改造成 **AI 初步分析＋人工決策＋自動提醒** 的工作流。
 
-- **n8n**：手機填表收職缺、每天提醒追蹤、每週推送求職週報到 Discord
-- **FastAPI**：所有業務規則的唯一入口
-- **FastMCP**：讓 Claude 等 AI Agent 直接查詢、更新投遞狀態、模擬面試
-- **Ollama（本機 LLM）**：抽取職缺技能、產生面試題目；模型掛掉時自動改用規則
-- **PostgreSQL＋Alembic**：資料庫 schema 有版本紀錄，CI 會檢查模型與 migration 是否一致
-- **GitHub Actions**：Lint、測試、Prompt 評估門檻、migration 檢查、Trivy 掃描、容器 smoke test，最後發布映像檔到 GHCR
+<img src="docs/screenshots/06_n8n_intake_execution.png" width="820" alt="n8n 收件工作流實際執行成功">
 
-### 30 秒介紹
+## 重點
 
-> 我在找工作時發現，每看一個職缺都要花十幾分鐘讀內容、比對自己的技能，投遞後也常忘記追蹤。所以我把這個流程拆開：可以寫成規則的部分（狀態流轉、追蹤天數、符合度分數）交給程式；需要理解文字的部分（從職缺抽出技能、產生面試題）交給 LLM，並且用 schema 驗證、對照原文，去掉模型自己編的內容。n8n 負責收件和排程提醒，FastMCP 讓我可以直接問 Claude「我這週該追蹤哪些公司」。我也做了評估資料集量測抽取品質，並放進 CI 當作門檻。
+- **流程再造，不只是串 API**：先盤點原本的人工流程，再決定每一步交給人、規則還是 LLM，並定義成效指標（[流程再造說明](docs/process_reengineering.md)）。
+- **LLM 的輸出要經過驗證才能存**：JSON Schema 限制輸出格式、驗證失敗就重試、對照職缺原文去掉模型編造的內容、過濾 prompt injection、模型失敗時自動改用規則。
+- **用評估資料集改進 Prompt**：技能抽取的 F1 從 0 → 0.64 → 0.98，每一步都有量測，品質門檻也放進 CI。
+- **同一套規則，三種入口**：n8n（排程與通知）、REST API、FastMCP（AI Agent）共用同一個 service 層，誰都不能繞過狀態規則。
+- **可以部署的工程品質**：PostgreSQL＋Alembic migration、61 個測試（覆蓋率 94%）、Trivy 安全掃描、容器 smoke test，通過後自動發布映像檔到 GHCR。
+
+## 目錄
+
+- [為什麼做這個](#為什麼做這個)
+- [實際運作畫面](#實際運作畫面)
+- [系統架構](#系統架構)
+- [AI 管線](#ai-管線不是呼叫一次-llm)
+- [Prompt 評估](#用評估資料集驅動-prompt-迭代)
+- [快速開始](#快速開始)
+- [API](#api)
+- [CI/CD](#cicd)
+- [專案結構](#專案結構)
+- [目前的限制與下一步](#目前的限制與下一步)
+
+---
+
+## 為什麼做這個
+
+找工作時，每看一個職缺都要花十幾分鐘讀內容、比對自己的技能；投遞之後也常忘記追蹤，或不記得哪家已經面試過。這些步驟大多是重複的，但其中一部分需要理解文字，一部分需要準確的規則，還有一部分（要不要投）只能由人決定。
+
+這個專案把流程拆開處理：
+
+| 交給程式（確定、可測試） | 交給 LLM（需要理解語言） | 交給人 |
+|---|---|---|
+| 狀態流轉規則（saved → applied → interviewing → offer） | 從職缺抽出必備與加分技能 | 要不要投遞 |
+| 追蹤提醒天數（以 Asia/Taipei 日期計算） | 寫職缺摘要 | 要不要接受 offer |
+| 技能符合度分數（必備權重 2、加分權重 1） | 依技能缺口產生面試題目 | |
+| 統計：回覆率、平均回覆天數、最常缺少的技能 | | |
+
+**設計原則：LLM 負責理解文字，程式負責決定什麼可以存進資料庫。**
+
+這套做法也可以直接套用到企業流程，例如需求單分派、報帳審核、客服工單，對照方式寫在[流程再造說明](docs/process_reengineering.md#5-套用到企業流程)。
 
 ---
 
 ## 實際運作畫面
 
-以下截圖都來自本機實際執行（Docker Compose＋n8n 3.7.4＋本機 Ollama `qwen3:1.7b`），職缺資料使用虛構公司。所有截圖在 [docs/screenshots/](docs/screenshots/)。
+截圖都來自本機實際執行（Docker Compose、n8n 3.7.4、PostgreSQL 17、Ollama `qwen3:1.7b`）。職缺使用虛構公司；截圖時 Discord Webhook 以本機 HTTP 接收端代替。全部 15 張截圖和說明在 [docs/screenshots/](docs/screenshots/)。
 
-| 手機填表收職缺 | n8n 執行成功（表單 → AI 分析 → 通知） |
+| 手機填表收職缺 | 通知內容（分數由程式計算，面試題由 LLM 產生） |
 |---|---|
-| <img src="docs/screenshots/01_n8n_form_mobile.png" width="260"> | <img src="docs/screenshots/06_n8n_intake_execution.png" width="560"> |
+| <img src="docs/screenshots/01_n8n_form_mobile.png" width="260"> | <img src="docs/screenshots/15_notification_card.png" width="560"> |
 
-**通知內容**：符合度由程式計算，面試題由 LLM 產生
-
-<img src="docs/screenshots/15_notification_card.png" width="720">
-
-**每日追蹤提醒**：判斷有待辦才送出
+**每日追蹤提醒**：有待辦事項才送出通知
 
 <img src="docs/screenshots/07_n8n_daily_execution.png" width="720">
 
-**FastMCP**：AI Agent 透過工具操作，違規的狀態變更會被拒絕
+**FastMCP**：AI Agent 透過工具查詢和操作，違規的狀態變更會被拒絕
 
 <img src="docs/screenshots/14_mcp_session.png" width="720">
 
@@ -39,20 +74,9 @@
 
 <img src="docs/screenshots/11_eval_results.png" width="720">
 
-**CI/CD**：GitHub Actions 全部通過
+**CI/CD**：GitHub Actions 三個 job 全部通過
 
 <img src="docs/screenshots/13_github_actions.png" width="720">
-
----
-
-## 對應職缺能力
-
-| 職缺要求 | 本專案的實作 |
-|---|---|
-| 工作流自動化（n8n／Make／Dify） | 3 個 n8n 工作流：表單收件 → AI 分析 → Discord 通知；每日追蹤提醒；每週週報。n8n 只負責觸發與轉送，規則都在 API，可以測試 |
-| API 串接與後端（FastMCP／FastAPI／Python） | FastAPI REST API＋FastMCP server（8 個 tools、1 個 prompt），兩者共用同一個 service 層，規則不會被繞過 |
-| 提示詞工程與上下文管理 | Prompt 版本化、JSON Schema 受限輸出、驗證失敗時把錯誤餵回模型重試、對照原文（grounding）、過濾 prompt injection、依段落優先順序分配 token 預算、評估資料集 |
-| 商務分析與流程再造 | [docs/process_reengineering.md](docs/process_reengineering.md)：原流程與新流程對照、每個步驟由誰負責、用哪些指標驗證成效（`/api/stats`） |
 
 ---
 
@@ -73,14 +97,13 @@ flowchart LR
     N8N --> PG2[(PostgreSQL<br/>n8n 自己的資料庫)]
 ```
 
-**設計原則：LLM 負責理解文字，程式負責決定什麼可以存進資料庫。**
-
-| 交給程式（確定、可測試） | 交給 LLM（需要理解語言） |
-|---|---|
-| 狀態流轉規則（saved → applied → interviewing → offer） | 從職缺抽出必備／加分技能 |
-| 追蹤提醒天數（以 Asia/Taipei 日期計算） | 寫職缺摘要 |
-| 技能符合度分數（必備技能權重 2、加分技能權重 1） | 依技能缺口產生面試題目 |
-| 統計：回覆率、平均回覆天數、最常缺少的技能 | |
+| 元件 | 負責什麼 | 為什麼這樣設計 |
+|---|---|---|
+| n8n | 收件、排程、轉送通知 | 只負責「什麼時候觸發、送到哪裡」；規則放在 API，才能寫測試和做 code review |
+| FastAPI | 所有業務規則的入口 | n8n 和網頁都透過它存取資料 |
+| FastMCP | 給 AI Agent 用的工具 | 和 REST API 共用 service 層，Agent 也不能繞過狀態規則 |
+| PostgreSQL | 資料與 n8n 狀態（不同資料庫） | API、MCP server、n8n 會同時寫入；更新狀態時用 `SELECT ... FOR UPDATE` 鎖住資料列 |
+| Ollama | 本機 LLM | 不用付 API 費用，職缺資料也不會送到外部服務 |
 
 ---
 
@@ -103,9 +126,15 @@ Ollama（temperature 0、JSON Schema 受限輸出、Prompt 版本 jd-extract-v1�
 每次分析都存成一筆 job_analyses：provider、prompt_version、是否降級、警告、token 使用量
 ```
 
+**上下文管理**用在三個地方：
+
+1. **職缺內容**：依段落優先順序分配 token 預算，需求段落優先放入。
+2. **面試題**：產生時只送結構化摘要，不送整份職缺。
+3. **MCP 工具**：預設只回傳摘要，職缺原文要另外指定才會附上，而且會截斷。
+
 ### 用評估資料集驅動 Prompt 迭代
 
-`evals/jd_cases.json` 有 8 份標註好的職缺（中英文、字典外的工具、prompt injection、超長公司介紹）。執行 `scripts/run_eval.py` 會計算技能的 Precision、Recall、F1，以及必備／加分分類正確率和年資正確率。
+`evals/jd_cases.json` 有 8 份標註好的職缺，涵蓋中英文、字典外的工具、prompt injection、超長公司介紹。執行 `scripts/run_eval.py` 會計算技能的 Precision、Recall、F1，以及必備／加分分類正確率和年資正確率。
 
 | 版本 | F1 | Precision | Recall | 發現與修正 |
 |---|---|---|---|---|
@@ -114,27 +143,29 @@ Ollama（temperature 0、JSON Schema 受限輸出、Prompt 版本 jd-extract-v1�
 | v2：混合抽取＋字典外技能正規化 | **0.98** | 0.98 | 0.98 | 模型負責字典外的工具（Power Automate、Airflow），字典負責召回率 |
 | 對照組：只用規則 | 0.95 | 0.98 | 0.92 | 字典外的工具一律抓不到 |
 
-模型：`qwen3:1.7b`（本機 CPU/Metal），平均每份職缺 2.9 秒。
+模型：`qwen3:1.7b`（本機 Metal），每份職缺平均約 3 秒。
 
-> 限制：資料集只有 8 題，而且是我和技能字典一起設計的，數字偏樂觀。這組數字的用途是「改 prompt 或換模型時能否發現退步」，不代表在真實職缺上的準確率。下一步是收集 30–50 份真實職缺重新標註。
+> **關於這組數字**：資料集只有 8 題，而且是和技能字典一起設計的，數字偏樂觀。它的用途是「改 prompt 或換模型時能不能發現退步」，不代表在真實職缺上的準確率。
 
-CI 不能跑本機模型，所以 CI 的門檻是「規則層 F1 ≥ 0.9」，用來防止字典或段落判斷改壞；真模型評估在本機執行，報告存在 `evals/reports/`。
+CI 環境跑不了本機模型，所以 CI 的門檻是「規則層 F1 ≥ 0.9」，用來防止字典或段落判斷被改壞；真模型評估在本機執行。
 
 ---
 
 ## 快速開始
 
-### 1. 一鍵啟動（Docker Compose）
+**需要先安裝**：Docker、[uv](https://docs.astral.sh/uv/)；Ollama 可以不裝，沒有模型時會自動改用規則。
+
+### 1. 啟動（Docker Compose）
 
 ```bash
 cp .env.example .env          # 填入 POSTGRES_PASSWORD、DISCORD_WEBHOOK_URL
-ollama pull qwen3:1.7b        # 可省略：沒有模型時會自動改用規則
+ollama pull qwen3:1.7b        # 可省略
 docker compose up -d --build
 ```
 
 | 服務 | 網址 |
 |---|---|
-| API 文件 | http://localhost:8000/docs |
+| API 文件（Swagger） | http://localhost:8000/docs |
 | n8n | http://localhost:5678 |
 
 `migrate` 是一次性的容器，執行 `alembic upgrade head` 成功後，API 才會啟動。
@@ -150,15 +181,17 @@ done
 docker compose restart n8n
 ```
 
-工作流 JSON 有固定的 ID，重複匯入只會更新、不會產生重複的工作流。工作流透過 `$env` 讀取 `JOBTRAIL_API_URL`、`JOBTRAIL_API_KEY`、`DISCORD_WEBHOOK_URL`。表單網址是 `http://localhost:5678/form/38d98104-bb0a-532e-90a3-9f4a3477ec19`；每日和每週工作流另外有「手動執行」節點，方便在介面上測試。
-
 | 工作流 | 觸發 | 動作 |
 |---|---|---|
 | `01_job_intake` | n8n 表單（手機也能填） | `POST /api/jobs` → `GET /api/jobs/{id}/card` → Discord |
 | `02_daily_followups` | 每天 09:00 | `GET /api/digest/daily` → 有待辦才發送 |
 | `03_weekly_report` | 每週一 09:30 | `GET /api/digest/weekly` → Discord |
 
-> 已在 n8n 3.7.4 實際驗證：表單送出 → 建立職缺（Ollama 分析）→ 通知卡片 → Webhook；每日和每週工作流都以 CLI 執行成功。CI 另外會檢查節點連線，以及呼叫的 API 路徑都存在於 OpenAPI 文件中。
+- 工作流 JSON 有固定的 ID，重複匯入只會更新，不會產生重複的工作流。
+- 工作流透過 `$env` 讀取 `JOBTRAIL_API_URL`、`JOBTRAIL_API_KEY`、`DISCORD_WEBHOOK_URL`。
+- 表單網址是 `http://localhost:5678/form/38d98104-bb0a-532e-90a3-9f4a3477ec19`。
+- 每日和每週工作流另外有「手動執行」節點，方便在介面上測試。
+- CI 會檢查節點之間的連線，以及工作流呼叫的 API 路徑都存在於 OpenAPI 文件中。
 
 ### 3. 連接 Claude（MCP）
 
@@ -184,7 +217,7 @@ Claude Desktop（`claude_desktop_config.json`）：
 }
 ```
 
-可以這樣問：「我今天該追蹤哪些公司？」「把 #3 改成面試中，備註一面在週五」「用 interview_prep 幫我模擬 #5 的面試」。
+連上之後可以這樣問：「我今天該追蹤哪些公司？」「把 #3 改成面試中，備註一面在週五」「用 interview_prep 幫我模擬 #5 的面試」。
 
 | MCP tool | 用途 |
 |---|---|
@@ -202,7 +235,7 @@ docker compose up -d db
 uv sync
 uv run alembic upgrade head
 uv run uvicorn app.main:app --reload
-uv run pytest --cov=app
+uv run pytest --cov=app                               # 使用 PostgreSQL 的 jobtrail_test 資料庫
 uv run python scripts/run_eval.py --provider ollama   # 真模型評估
 ```
 
@@ -219,7 +252,7 @@ uv run python scripts/run_eval.py --provider ollama   # 真模型評估
 | GET, DELETE | `/api/jobs/{id}` | 細節（含時間軸）／刪除 |
 | POST | `/api/jobs/{id}/analyze` | 更新個人技能或 prompt 後重新分析 |
 | POST | `/api/jobs/{id}/status` | 狀態流轉，不合法時回傳 409 |
-| POST | `/api/jobs/{id}/notes` | 備註或追蹤紀錄（會重設追蹤天數） |
+| POST | `/api/jobs/{id}/notes` | 備註或追蹤紀錄（會重新計算追蹤天數） |
 | GET | `/api/jobs/{id}/card` | 新職缺通知文字 |
 | GET | `/api/followups/due` | 今日待追蹤 |
 | GET | `/api/digest/daily`、`/api/digest/weekly` | 給 n8n 轉送的訊息 |
@@ -233,7 +266,7 @@ uv run python scripts/run_eval.py --provider ollama   # 真模型評估
 
 ```text
 push / pull request
-├─ test（PostgreSQL service container）
+├─ test（PostgreSQL 17 service container）
 │   ├─ ruff check、ruff format --check
 │   ├─ alembic upgrade → alembic check（模型與 migration 一致）→ downgrade base → upgrade（可回滾）
 │   ├─ pytest --cov-fail-under=85
@@ -241,12 +274,14 @@ push / pull request
 ├─ security
 │   ├─ Trivy 掃描原始碼（依賴漏洞、Secret、Dockerfile 設定）
 │   ├─ docker build → Trivy 掃描映像檔
-│   └─ smoke test：docker compose 起 db＋migrate＋api，確認 /ready 回應正常
+│   └─ smoke test：docker compose 起 db＋migrate＋api，實際建立一筆職缺並檢查週報
 └─ publish（只在 main，前兩個 job 都通過才執行）
     └─ amd64＋arm64 映像檔推送到 GHCR，以 commit SHA 標記
 ```
 
-目前是 Continuous Delivery：產出已測試、已掃描、可直接部署的映像檔；部署到哪台機器保留人工決定。
+目前是 Continuous Delivery：產出已測試、已掃描、可直接部署的映像檔；要部署到哪台機器，保留人工決定。
+
+Trivy 門檻有實際擋下過問題：一個間接依賴（fastmcp → email-validator → dnspython）有 HIGH 等級漏洞。原因是專案宣告支援 Python 3.10，修正版卻不支援 3.10，lockfile 只好保留舊版。把最低版本改成實際使用的 3.12 後就解決了。
 
 ---
 
@@ -270,16 +305,19 @@ n8n/workflows/     可匯入的 n8n 工作流
 evals/             評估資料集
 scripts/run_eval.py
 tests/             61 個測試（使用真的 PostgreSQL）
-docs/              流程再造說明、面試筆記
+docs/              流程再造說明、截圖、設計筆記
 ```
 
 ---
 
-## 限制（面試時要誠實說）
+## 目前的限制與下一步
 
-- **單一使用者**：profile 只有一筆資料。要給多人使用，需要在資料表加上 `user_id` 和登入機制。
-- **評估資料集小**：只有 8 題，詳見上方說明。
-- **不爬取求職網站**：使用者自己貼上職缺內容，避免違反網站的服務條款。
-- **Prompt injection 只能降低風險**：目前有三層防護（過濾可疑句子、system prompt 宣告職缺內容是資料、輸出對照原文），但無法保證百分之百擋下。
-- **MCP 的 HTTP 模式沒有身分驗證**：預設只監聽 127.0.0.1，主要使用方式是 stdio。
-- **沒有監控**：目前只有健康檢查與 log，還沒有 metrics 和告警。
+| 限制 | 下一步 |
+|---|---|
+| 單一使用者，profile 只有一筆 | 資料表加上 `user_id` 和登入機制 |
+| 評估資料集只有 8 題 | 收集 30–50 份真實職缺重新標註 |
+| 不爬取求職網站，由使用者貼上職缺內容 | 維持這個做法，避免違反網站的服務條款；可以加瀏覽器擴充功能一鍵送出 |
+| Prompt injection 只能降低風險：目前三層防護（過濾可疑句子、system prompt 宣告職缺內容是資料、輸出對照原文） | 增加攻擊測試資料集 |
+| MCP 的 HTTP 模式沒有身分驗證，預設只監聽 127.0.0.1 | 加上 token 驗證後再開放 Dify 等外部平台連線 |
+| 只有健康檢查與 log | 加上 Prometheus metrics、AI 降級率告警 |
+| 1.7B 模型產生的面試題偶爾有錯字 | 評估換成 4B 模型的品質與速度 |
