@@ -10,4 +10,4 @@ resources:
 
 images:
   - name: ghcr.io/colenator123-design/jobtrail-ai
-    newTag: 950e8a5d56af23d6ec22f062a4ecc16484e6dc86
+    newTag: c4143dbca1e63a3215fe83fefad3da6a1a2e14c9
