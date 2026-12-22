@@ -57,6 +57,14 @@ jobs:
       - name: Prompt / extraction quality gate (rules layer)
         run: uv run python scripts/run_eval.py --provider rules --min-f1 0.9 --out evals/reports/ci-rules.json
 
+      - name: Kubernetes manifests render and match the API schemas
+        run: |
+          curl -sSfL https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz \
+            | tar -xz -C /usr/local/bin kubeconform
+          kubectl kustomize deploy/k8s/overlays/local > /tmp/rendered.yaml
+          kubeconform -strict -summary -kubernetes-version 1.33.0 /tmp/rendered.yaml
+          grep -q "image: ghcr.io/colenator123-design/jobtrail-ai:" /tmp/rendered.yaml
+
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -138,3 +146,38 @@ jobs:
             ghcr.io/${{ github.repository }}:main
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # GitOps: the deployment is a commit. Point the environment Argo CD watches at the
+  # image that was just published; Argo CD notices the change and rolls it out.
+  deploy:
+    name: Update GitOps manifest (Argo CD deploys it)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: jobtrail-gitops-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+      - name: Set image tag to ${{ github.sha }}
+        run: |
+          file=deploy/k8s/overlays/local/kustomization.yaml
+          sed -i -E "s/^(    newTag: ).*/\1${GITHUB_SHA}/" "$file"
+          grep -q "newTag: ${GITHUB_SHA}" "$file"
+          git diff --stat
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add deploy/k8s/overlays/local/kustomization.yaml
+          git diff --cached --quiet && { echo "already deployed"; exit 0; }
+          git commit -m "deploy: jobtrail-ai ${GITHUB_SHA::7} [skip ci]"
+          for i in 1 2 3; do
+            git push && exit 0
+            git pull --rebase origin main
+          done
+          exit 1

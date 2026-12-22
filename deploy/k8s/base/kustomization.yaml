@@ -1,0 +1,27 @@
+# Everything Argo CD deploys for JobTrail. Rendered with `kubectl kustomize`.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: jobtrail
+    includeSelectors: false
+
+resources:
+  - postgres.yaml
+  - migrate-job.yaml
+  - api.yaml
+
+# A config change produces a new ConfigMap name, so the API rolls out automatically.
+configMapGenerator:
+  - name: jobtrail-config
+    literals:
+      - JOBTRAIL_LLM_PROVIDER=ollama
+      - OLLAMA_URL=http://host.docker.internal:11434
+      - OLLAMA_MODEL=qwen3:1.7b
+      - JOBTRAIL_TIMEZONE=Asia/Taipei
+
+images:
+  - name: jobtrail-ai
+    newName: ghcr.io/colenator123-design/jobtrail-ai
+    newTag: main

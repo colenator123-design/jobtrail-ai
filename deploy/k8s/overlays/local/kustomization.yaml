@@ -1,0 +1,13 @@
+# The environment Argo CD watches. CI updates newTag after each image is published;
+# that commit is the deployment.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: jobtrail
+
+resources:
+  - ../../base
+
+images:
+  - name: ghcr.io/colenator123-design/jobtrail-ai
+    newTag: ae27f1b1b53d5cce443897518a6aec776f2f2e0e
