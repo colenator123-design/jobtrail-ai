@@ -19,7 +19,8 @@
 - **用評估資料集改進 Prompt**：技能抽取的 F1 從 0 → 0.64 → 0.98，每一步都有量測，品質門檻也放進 CI。
 - **同一套規則，三種入口**：n8n（排程與通知）、REST API、FastMCP（AI Agent）共用同一個 service 層，誰都不能繞過狀態規則。
 - **Gmail 回信偵測，隱私優先**：只申請 `gmail.metadata` 權限（讀不到內文），非追蹤公司的信在 n8n 就丟掉，主旨分類完就不保留（[設定與隱私設計](docs/gmail_setup.md)）。
-- **可以部署的工程品質**：PostgreSQL＋Alembic migration、93 個測試（覆蓋率 95%）、Trivy 安全掃描、容器 smoke test，通過後自動發布映像檔到 GHCR。
+- **可以部署的工程品質**：PostgreSQL＋Alembic migration、98 個測試（覆蓋率 95%）、Trivy 安全掃描、容器 smoke test，通過後自動發布映像檔到 GHCR。
+- **GitOps 部署**：CI 發布映像檔後把新版本寫回 Git，Argo CD 自動部署到 Kubernetes；有人直接改叢集，6 秒內就被改回 Git 的狀態（[GitOps 部署](#gitops-部署argo-cd)）。
 
 ## 目錄
 
@@ -32,6 +33,7 @@
 - [快速開始](#快速開始)
 - [API](#api)
 - [CI/CD](#cicd)
+- [GitOps 部署（Argo CD）](#gitops-部署argo-cd)
 - [專案結構](#專案結構)
 - [目前的限制與下一步](#目前的限制與下一步)
 
@@ -58,7 +60,7 @@
 
 ## 實際運作畫面
 
-截圖都來自本機實際執行（Docker Compose、n8n 3.7.4、PostgreSQL 17、Ollama `qwen3:1.7b`）。職缺使用虛構公司；截圖時 Discord Webhook 以本機 HTTP 接收端代替。全部 19 張截圖和說明在 [docs/screenshots/](docs/screenshots/)。
+截圖都來自本機實際執行（Docker Compose、n8n 3.7.4、PostgreSQL 17、Ollama `qwen3:1.7b`）。職缺使用虛構公司；截圖時 Discord Webhook 以本機 HTTP 接收端代替。全部 20 張截圖和說明在 [docs/screenshots/](docs/screenshots/)。
 
 | 手機填表收職缺 | 通知內容（分數由程式計算，面試題由 LLM 產生） |
 |---|---|
@@ -303,18 +305,57 @@ push / pull request
 │   ├─ ruff check、ruff format --check
 │   ├─ alembic upgrade → alembic check（模型與 migration 一致）→ downgrade base → upgrade（可回滾）
 │   ├─ pytest --cov-fail-under=85
-│   └─ Prompt 評估門檻：規則層 F1 ≥ 0.9，上傳報告
+│   ├─ Prompt 評估門檻：規則層 F1 ≥ 0.9，上傳報告
+│   └─ Kubernetes 設定：kustomize 渲染＋kubeconform 驗證 schema
 ├─ security
 │   ├─ Trivy 掃描原始碼（依賴漏洞、Secret、Dockerfile 設定）
 │   ├─ docker build → Trivy 掃描映像檔
 │   └─ smoke test：docker compose 起 db＋migrate＋api，實際建立一筆職缺並檢查週報
-└─ publish（只在 main，前兩個 job 都通過才執行）
-    └─ amd64＋arm64 映像檔推送到 GHCR，以 commit SHA 標記
+├─ publish（只在 main，前兩個 job 都通過才執行）
+│   └─ amd64＋arm64 映像檔推送到 GHCR，以 commit SHA 標記
+└─ deploy（publish 之後）
+    └─ 把 deploy/k8s/overlays/local 的映像檔版本改成這個 SHA，提交回 main → Argo CD 自動部署
 ```
 
-目前是 Continuous Delivery：產出已測試、已掃描、可直接部署的映像檔；要部署到哪台機器，保留人工決定。
+部署本身就是一個 Git commit：要看現在跑哪個版本、誰在什麼時候部署的，看 Git 紀錄就知道；要回滾，revert 那個 commit 就好。
 
 Trivy 門檻有實際擋下過問題：一個間接依賴（fastmcp → email-validator → dnspython）有 HIGH 等級漏洞。原因是專案宣告支援 Python 3.10，修正版卻不支援 3.10，lockfile 只好保留舊版。把最低版本改成實際使用的 3.12 後就解決了。
+
+---
+
+## GitOps 部署（Argo CD）
+
+<img src="docs/screenshots/20_argocd_app_tree.png" width="820" alt="Argo CD 顯示 jobtrail 已同步到 main 的部署 commit">
+
+Git 是「系統應該長什麼樣子」的唯一依據，Argo CD 負責讓 Kubernetes 一直跟 Git 一致：
+
+```text
+git push → CI 測試、掃描 → 發布映像檔 ghcr.io/…:<sha>
+        → CI 提交 "deploy: jobtrail-ai <sha>"（改 deploy/k8s/overlays/local）
+        → Argo CD 發現 Git 變了 → PostgreSQL（wave -1）→ migration hook（wave 0）→ API（wave 1）
+```
+
+| 實際驗證過的事 | 結果 |
+|---|---|
+| push 程式後，不碰叢集，等新版本上線 | CI 提交部署 commit 後約 3 分鐘，Argo CD 自動換上新映像檔（預設每 3 分鐘檢查 Git） |
+| 直接在叢集把 API 副本數改成 0，模擬繞過 Git 的手動修改 | 6 秒後被改回 1，叢集又跟 Git 一致 |
+| 部署順序 | migration 在資料庫健康之後、新版 API 啟動之前執行，一次就成功 |
+
+設計重點：
+
+- **只部署不可變的版本**：overlay 寫死 commit SHA，不用會變動的 `main` 標籤，所以 Git 紀錄就是部署紀錄。
+- **祕密不進 Git**：資料庫密碼由 `scripts/gitops_up.sh` 在叢集裡產生；CI 也會檢查 `deploy/` 裡沒有 `Secret`。
+- **容器都是最小權限**：非 root、唯讀檔案系統、移除所有 Linux capabilities，Trivy 掃描設定檔沒有 HIGH 以上的問題。
+- **`prune` 和 `selfHeal` 都打開**：從 Git 刪掉的資源會從叢集刪除，手動改的設定會被改回來。
+
+在本機跑起來（需要 Docker、kind、kubectl；會建立獨立的 `jobtrail` 叢集，不影響 Docker Compose）：
+
+```bash
+./scripts/gitops_up.sh     # 建立 kind 叢集、安裝 Argo CD v3.6.7、註冊 Application
+./scripts/gitops_down.sh   # 刪除叢集
+```
+
+腳本最後會印出打開 Argo CD 介面和叢集裡 API 的指令。Docker Compose 仍然是日常開發和 n8n 使用的環境；叢集是模擬正式環境的部署目標。
 
 ---
 
@@ -338,7 +379,10 @@ migrations/        Alembic
 n8n/workflows/     可匯入的 n8n 工作流
 evals/             評估資料集
 scripts/run_eval.py
-tests/             93 個測試（使用真的 PostgreSQL）
+deploy/k8s/        Kubernetes 設定（Kustomize：PostgreSQL、migration、API）
+deploy/argocd/     Argo CD Application（自動同步、自動修復）
+scripts/gitops_up.sh  本機 kind 叢集＋Argo CD
+tests/             98 個測試（使用真的 PostgreSQL）
 docs/              流程再造說明、新手教學、Gmail 設定與隱私設計、截圖
 ```
 
@@ -355,4 +399,5 @@ docs/              流程再造說明、新手教學、Gmail 設定與隱私設�
 | Gmail 偵測每次只看最新 25 封，主旨用關鍵字分類 | 用本機 LLM 分類主旨，並加入評估資料集 |
 | MCP 的 HTTP 模式沒有身分驗證，預設只監聽 127.0.0.1 | 加上 token 驗證後再開放 Dify 等外部平台連線 |
 | 只有健康檢查與 log | 加上 Prometheus metrics、AI 降級率告警 |
+| GitOps 叢集的資料庫密碼由啟動腳本產生，沒有放進 Git；n8n 仍在 Docker Compose | 改用 Sealed Secrets 或 External Secrets，把 n8n 也搬進叢集 |
 | 1.7B 模型產生的面試題偶爾有錯字 | 評估換成 4B 模型的品質與速度 |

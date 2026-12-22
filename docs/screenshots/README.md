@@ -23,3 +23,4 @@
 | 17_n8n_skills_form.png | 更新技能表單：勾選刪除、輸入新增 | 介面／流程自動化 |
 | 18_n8n_status_form.png | 更新投遞狀態表單：選職缺與新狀態 | 介面／流程自動化 |
 | 19_n8n_status_rejected.png | 不合法的狀態變更被擋下，顯示中文原因 | 業務規則／狀態機 |
+| 20_argocd_app_tree.png | Argo CD：已同步到 CI 提交的部署 commit，資源全部健康 | GitOps／CD |

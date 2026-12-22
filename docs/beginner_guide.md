@@ -459,7 +459,29 @@ docker compose exec n8n n8n import:workflow --separate --input=/workflows
 
 前提是資料庫已經用 `docker compose up -d` 啟動。MCP 伺服器在你的電腦上執行，透過 `localhost:5432` 連到 Docker 裡的 PostgreSQL；如果改過資料庫密碼，要先設定 `JOBTRAIL_DATABASE_URL` 環境變數。
 
-### 6.8 停止與重新啟動
+### 6.8 GitOps 部署（選配）
+
+這一步模擬「正式環境」：程式推上 GitHub 之後，由 Argo CD 自動部署到 Kubernetes。日常使用不需要做。
+
+```bash
+./scripts/gitops_up.sh
+```
+
+腳本會建立一個叫 `jobtrail` 的 kind 叢集、安裝 Argo CD、在叢集裡產生資料庫密碼，最後印出打開 Argo CD 介面的指令。之後你每次 push 到 main：
+
+1. GitHub Actions 測試通過後發布新的映像檔。
+2. CI 自動提交一個 `deploy: jobtrail-ai <sha>` commit，修改 `deploy/k8s/overlays/local/kustomization.yaml` 的版本。
+3. Argo CD 約 3 分鐘內發現 Git 變了，自動部署新版本。
+
+因為 CI 會自己提交 commit，**下次 push 之前要先 `git pull --rebase`**，不然會因為本機落後而推不上去。
+
+叢集大約占用 2 GB 記憶體，不用的時候可以刪掉：
+
+```bash
+./scripts/gitops_down.sh
+```
+
+### 6.9 停止與重新啟動
 
 停止容器但保留資料：
 
