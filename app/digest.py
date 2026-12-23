@@ -50,11 +50,12 @@ def weekly_report(session: Session, now: datetime | None = None) -> dict[str, An
         or "尚無資料"
     )
     rate = stats["response_rate"]
+    avg_days = stats["avg_days_to_response"]  # 0.0 is a real value (same-day reply), not "no data"
     lines = [
         f"📊 求職週報（{time_utils.local_date(now):%m/%d}）",
         f"本週新增 {len(new_jobs)} 個職缺｜累計：{by_status}",
         f"回覆率：{f'{rate:.0%}' if rate is not None else '—'}"
-        f"｜平均 {stats['avg_days_to_response'] or '—'} 天收到回覆",
+        f"｜平均 {f'{avg_days:g}' if avg_days is not None else '—'} 天收到回覆",
     ]
     if stats["top_missing_skills"]:
         skills = "、".join(f"{m['skill']}（{m['jobs']}）" for m in stats["top_missing_skills"])

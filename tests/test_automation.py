@@ -93,6 +93,18 @@ def test_weekly_report(session, sample_jd):
     assert "最常缺少的必備技能" in report["content"]
 
 
+def test_weekly_report_shows_same_day_reply_as_zero_days(session, sample_jd):
+    _job(session, sample_jd, "interviewing", days_ago=1)  # applied and replied the same day
+    report = digest.weekly_report(session, now=NOW)
+    assert "平均 0 天收到回覆" in report["content"]
+
+
+def test_weekly_report_without_replies_shows_dash(session, sample_jd):
+    _job(session, sample_jd, "applied", days_ago=1)
+    report = digest.weekly_report(session, now=NOW)
+    assert "平均 — 天收到回覆" in report["content"]
+
+
 def test_digest_respects_discord_length_limit(session, sample_jd):
     for i in range(60):
         _job(session, sample_jd, "applied", days_ago=10, company=f"一間名字很長很長的公司{i:02d}")
