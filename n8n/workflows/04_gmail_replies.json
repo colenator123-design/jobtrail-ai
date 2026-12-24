@@ -77,7 +77,7 @@
           "conditions": [
             {
               "id": "e8ca30ad-c304-5425-b4eb-73df9121b8da",
-              "leftValue": "={{ $json.domains.length > 0 }}",
+              "leftValue": "={{ $json.domains.length > 0 || ($json.company_keywords || []).length > 0 }}",
               "rightValue": "",
               "operator": {
                 "type": "boolean",
@@ -148,7 +148,7 @@
         0
       ],
       "parameters": {
-        "jsCode": "// Privacy filter: only mail from watched company domains leaves n8n.\n// Forwarded per message: id, sender domain (not the address or name), subject, date.\nconst domains = $('取得追蹤網域').first().json.domains.map(d => d.toLowerCase());\nconst keep = [];\nfor (const item of $input.all()) {\n  const m = item.json;\n  const headers = Object.fromEntries(\n    (m.payload?.headers || []).map(h => [h.name.toLowerCase(), h.value])\n  );\n  const match = /@([A-Za-z0-9.-]+)>?\\s*$/.exec(headers.from || '');\n  if (!match) continue;\n  const domain = match[1].toLowerCase();\n  if (!domains.some(d => domain === d || domain.endsWith('.' + d))) continue;\n  keep.push({\n    message_id: m.id,\n    from_domain: domain,\n    subject: (headers.subject || '').slice(0, 300),\n    received_at: new Date(Number(m.internalDate)).toISOString(),\n  });\n}\nreturn keep.length ? [{ json: { messages: keep } }] : [];"
+        "jsCode": "// Privacy filter: only job-related mail leaves n8n.\n//  1) the sender domain is on the watch list, or\n//  2) the subject or sender name mentions the company of a job in progress;\n//     then only the matched company keyword is forwarded, never the name.\n// Personal mailboxes (gmail.com, ...) are never forwarded this way.\n// Forwarded per message: id, sender domain (not the address or name), subject, date.\nconst watch = $('取得追蹤網域').first().json;\nconst domains = watch.domains.map(d => d.toLowerCase());\nconst keywords = watch.company_keywords || [];  // longest first\nconst skip = (watch.skip_domains || []).map(d => d.toLowerCase());\nconst squash = s => (s || '').replace(/[\\s\\-_.,，、:：;；|｜/／\\\\【】\\[\\]「」『』\"'!！?？#~～·•]+/g, '').toLowerCase();\nconst under = (domain, list) => list.some(d => domain === d || domain.endsWith('.' + d));\nconst keep = [];\nfor (const item of $input.all()) {\n  const m = item.json;\n  const headers = Object.fromEntries(\n    (m.payload?.headers || []).map(h => [h.name.toLowerCase(), h.value])\n  );\n  const sender = headers.from || '';\n  const match = /@([A-Za-z0-9.-]+)>?\\s*$/.exec(sender);\n  if (!match) continue;\n  const domain = match[1].toLowerCase();\n  const subject = (headers.subject || '').slice(0, 300);\n  let hint = null;\n  if (!under(domain, domains)) {\n    if (under(domain, skip)) continue;\n    const senderName = sender.replace(/<[^>]*>\\s*$/, '');\n    const text = squash(subject) + ' ' + squash(senderName);\n    hint = keywords.find(k => text.includes(k));\n    if (!hint) continue;  // unrelated mail: dropped here\n  }\n  keep.push({\n    message_id: m.id,\n    from_domain: domain,\n    subject,\n    received_at: new Date(Number(m.internalDate)).toISOString(),\n    ...(hint ? { company_hint: hint } : {}),\n  });\n}\nreturn keep.length ? [{ json: { messages: keep } }] : [];"
       }
     },
     {

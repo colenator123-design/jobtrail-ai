@@ -181,12 +181,15 @@ def _watch_out(session: Session) -> EmailWatchOut:
     return EmailWatchOut(
         domains=[w.domain for w in entries],
         entries=[{"domain": w.domain, "company": w.company_keyword} for w in entries],
+        company_keywords=email_inbox.active_company_keywords(session),
+        skip_domains=sorted(email_inbox.PERSONAL_DOMAINS),
     )
 
 
 @api.get("/email/watch", response_model=EmailWatchOut, tags=["email"])
 def read_email_watch(session: SessionDep):
-    """Sender domains the Gmail workflow is allowed to report."""
+    """Sender domains the Gmail workflow is allowed to report, plus the company
+    names it may look for in mail from other senders."""
     return _watch_out(session)
 
 
@@ -199,8 +202,9 @@ def write_email_watch(data: EmailWatchIn, session: SessionDep):
 
 @api.post("/email/receipts", tags=["email"])
 def email_receipts(data: EmailReceiptsIn, session: SessionDep) -> dict:
-    """Called by n8n with sender domain, subject and date of watched mail.
-    The subject is only classified, never stored."""
+    """Called by n8n with sender domain, subject and date of watched mail, or of
+    mail that names a company in progress (company_hint). A company's own domain
+    is then added to the watch list. The subject is only classified, never stored."""
     return email_inbox.process_receipts(session, [m.model_dump() for m in data.messages])
 
 

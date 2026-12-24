@@ -73,8 +73,10 @@ def test_gmail_workflow_privacy_settings():
     assert "format=metadata" in nodes["讀取寄件者與主旨"]["parameters"]["url"]
 
     code = nodes["只保留追蹤網域"]["parameters"]["jsCode"]
-    assert "domains.some" in code  # unwatched senders are dropped inside n8n
+    assert "under(domain, domains)" in code  # unwatched senders are dropped inside n8n
+    assert "under(domain, skip)" in code  # personal mailboxes never leave n8n
     assert "from_domain: domain" in code and "headers.from," not in code
+    assert "company_hint: hint" in code and "senderName," not in code  # name never sent
 
 
 def test_form_workflows_build_pages_from_api_and_show_errors():

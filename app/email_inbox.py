@@ -4,13 +4,21 @@ What the Gmail workflow can see and what is kept:
 
     Google permission   gmail.metadata: sender, subject, date. Email bodies are
                         technically unreadable with this scope.
-    n8n                 drops every message whose sender domain is not on the
-                        watch list before calling this API; execution data is
-                        not saved.
+    n8n                 forwards a message only if its sender domain is on the
+                        watch list, or its subject / sender name mentions the
+                        company of a job in progress (then only the matched
+                        company keyword is sent, never the name); personal
+                        mailboxes are never forwarded; execution data is not
+                        saved.
     this module         turns the subject into a category with local rules,
                         then forgets it. Stored: a hash of the Gmail id (for
                         de-duplication), the sender domain, the category, the date.
     Discord             receives company, category and job number only.
+
+Discovery: a company's own domain is added to the watch list the first time
+its mail names the company and looks like a reply (interview, received, ...),
+and the user is told so they can remove it. Job boards and hiring systems are
+shared by many companies, so their mail is handled once and never watched.
 
 A reply never changes a job's status by itself. It resets the follow-up clock
 and tells the user, who decides what it means.
@@ -29,9 +37,9 @@ from sqlalchemy.orm import Session
 from app import time_utils
 from app.models import EmailReceipt, EmailWatch, Job, JobEvent
 
-# Personal mailbox providers and job boards: watching them would match far more
-# than one company's recruiters.
-BLOCKED_DOMAINS = frozenset(
+# Personal mailboxes: mail from them is never forwarded or watched, even when it
+# names a company (a friend writing "good luck with 群聯" is not a reply).
+PERSONAL_DOMAINS = frozenset(
     {
         "gmail.com",
         "googlemail.com",
@@ -45,13 +53,33 @@ BLOCKED_DOMAINS = frozenset(
         "me.com",
         "proton.me",
         "protonmail.com",
+    }
+)
+# Job boards and hiring systems send for many companies: a message from them
+# can be matched by the company named in it, but the domain is never watched.
+SHARED_DOMAINS = frozenset(
+    {
         "104.com.tw",
         "1111.com.tw",
+        "518.com.tw",
+        "yes123.com.tw",
         "linkedin.com",
         "cakeresume.com",
         "yourator.co",
+        "myworkday.com",
+        "greenhouse.io",
+        "lever.co",
+        "smartrecruiters.com",
+        "successfactors.com",
+        "icims.com",
+        "taleo.net",
+        "bamboohr.com",
+        "jobvite.com",
+        "ashbyhq.com",
     }
 )
+BLOCKED_DOMAINS = PERSONAL_DOMAINS | SHARED_DOMAINS
+
 _DOMAIN = re.compile(r"^(?=.{4,120}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$")
 
 REPLY_STATUSES = ("applied", "interviewing")
@@ -75,6 +103,7 @@ CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("offer", ("錄取", "錄用", "offer")),
     ("interview", ("面試", "面談", "約談", "interview")),
     ("assessment", ("測評", "測驗", "筆試", "作業", "assessment", "coding test", "online test")),
+    ("viewed", ("已讀", "查看了您的履歷", "viewed your")),
     (
         "received",
         ("已收到", "收到您的", "應徵確認", "received your application", "thank you for applying"),
@@ -85,6 +114,7 @@ CATEGORY_LABELS = {
     "offer": "可能是錄取通知",
     "interview": "可能是面試邀約",
     "assessment": "可能是測評或筆試",
+    "viewed": "可能是履歷已讀通知",
     "received": "可能是應徵確認信",
     "other": "無法判斷類型",
 }
@@ -105,7 +135,7 @@ def normalize_domain(raw: str) -> str:
         domain = domain[4:]
     if not _DOMAIN.match(domain):
         raise EmailWatchError(f"「{raw}」不是有效的網域，例如 phison.com")
-    if domain in BLOCKED_DOMAINS:
+    if _under(domain, BLOCKED_DOMAINS):
         raise EmailWatchError(
             f"不能追蹤 {domain}：這是個人信箱或求職平台的網域，會比對到大量無關的信件"
         )
@@ -191,18 +221,79 @@ def _id_hash(message_id: str) -> str:
     return hashlib.sha256(message_id.encode()).hexdigest()
 
 
+def _under(domain: str, domains: frozenset[str]) -> bool:
+    """mail.104.com.tw is under 104.com.tw."""
+    return any(domain == d or domain.endswith("." + d) for d in domains)
+
+
+_LEGAL_SUFFIX = re.compile(
+    r"(股份有限公司|有限公司|分公司|公司|集團|coltd|corporation|corp|inc|ltd|limited)$"
+)
+_INDUSTRY_SUFFIX = re.compile(
+    r"(電子|科技|半導體|電機|光電|資訊|電腦|通訊|國際|工業|企業|實業|生技|系統"
+    r"|electronics|technology|technologies|semiconductor)$"
+)
+
+
+def company_keywords(company: str) -> list[str]:
+    """Ways a company may be named in an email.
+
+    "群聯電子" -> ["群聯電子", "群聯"];
+    "Phison Electronics Corp_群聯電子股份有限公司" ->
+    ["phisonelectronics", "phison", "群聯電子", "群聯"].
+    """
+    keys: list[str] = []
+    for part in re.split(r"[_/／()（）]", company):
+        key = _squash(part)
+        while (shorter := _LEGAL_SUFFIX.sub("", key)) != key:
+            key = shorter
+        keys += [key, _INDUSTRY_SUFFIX.sub("", key)]
+    # One CJK character or a short English word would match far too much mail.
+    return [k for k in dict.fromkeys(keys) if len(k) >= (4 if k.isascii() else 2)]
+
+
+def _company_jobs(session: Session, keyword: str) -> list[Job]:
+    """Open jobs at the company a watch keyword or discovered keyword names."""
+    key = _squash(keyword)
+    jobs = session.scalars(select(Job).where(Job.status.not_in(CLOSED_STATUSES)).order_by(Job.id))
+    return [
+        j
+        for j in jobs
+        if keyword.casefold() in j.company.casefold() or key in company_keywords(j.company)
+    ]
+
+
+def active_company_keywords(session: Session) -> list[str]:
+    """Keywords n8n may look for in mail from unwatched senders: companies of
+    jobs that are still saved / applied / interviewing. Longest first, so the
+    most specific name is the one forwarded."""
+    companies = session.scalars(
+        select(Job.company).where(Job.status.in_(("saved", *REPLY_STATUSES))).distinct()
+    )
+    keys = {k for c in companies for k in company_keywords(c)}
+    return sorted(keys, key=lambda k: (-len(k), k))
+
+
 def process_receipts(
     session: Session, messages: list[dict[str, Any]], now: datetime | None = None
 ) -> dict[str, Any]:
     now = now or time_utils.now()
     watch = list_watch(session)
+    discoverable = set(active_company_keywords(session))
     lines: list[str] = []
-    counts = {"matched": 0, "needs_review": 0, "duplicate": 0, "ignored": 0}
+    counts = {
+        "matched": 0,
+        "needs_review": 0,
+        "duplicate": 0,
+        "ignored": 0,
+        "auto_watched": 0,
+    }
 
     for message in messages:
         domain = message["from_domain"].strip().lower()
         entry = _watch_for(domain, watch)
-        if entry is None:
+        hint = _squash(message.get("company_hint") or "")
+        if entry is None and (hint not in discoverable or _under(domain, PERSONAL_DOMAINS)):
             # Defence in depth: n8n should already have dropped it. Not stored.
             counts["ignored"] += 1
             continue
@@ -215,14 +306,28 @@ def process_receipts(
         category = classify_subject(subject)
         received_at = message["received_at"]
         label = CATEGORY_LABELS[category]
-        company_jobs = list(
-            session.scalars(
-                select(Job)
-                .where(Job.status.not_in(CLOSED_STATUSES))
-                .where(Job.company.icontains(entry.company_keyword, autoescape=True))
-                .order_by(Job.id)
-            )
-        )
+        via = ""
+        by = "寄件網域"
+        if entry is not None:
+            keyword = entry.company_keyword
+        else:
+            if category == "other":
+                # Only names the company (a job ad, a newsletter): not a reply.
+                counts["ignored"] += 1
+                continue
+            keyword, by = hint, "信裡提到的公司"
+            if _under(domain, SHARED_DOMAINS) or not _DOMAIN.match(domain):
+                via = f"（透過 {domain}）"
+            else:
+                entry = EmailWatch(domain=domain, company_keyword=keyword, created_at=now)
+                session.add(entry)
+                watch.append(entry)
+                counts["auto_watched"] += 1
+                lines.append(
+                    f"🆕 自動加入追蹤：{domain}（{keyword}），之後這個網域的信都會偵測；"
+                    "不是這家公司的話，請從追蹤名單刪除"
+                )
+        company_jobs = _company_jobs(session, keyword)
 
         # 1) The subject names the position ("面試邀約－AI 應用解決方案工程師").
         named = jobs_named_in_subject(subject, company_jobs)
@@ -231,7 +336,7 @@ def process_receipts(
         if len(named) == 1:
             job, basis = named[0], "主旨的職稱"
         elif not named and len(in_progress) == 1:
-            job, basis = in_progress[0], "寄件網域（主旨沒有寫職稱，請確認是不是這個職缺）"
+            job, basis = in_progress[0], f"{by}（主旨沒有寫職稱，請確認是不是這個職缺）"
         else:
             job, basis = None, ""
 
@@ -244,12 +349,12 @@ def process_receipts(
                 )
             )
             job.last_activity_at = max(job.last_activity_at, received_at)
-            hint = _STATUS_HINT.get(category)
+            tip = _STATUS_HINT.get(category)
             if job.status == "saved":
-                hint = "系統裡還是「收藏」，已經投遞的話請先改成已投遞"
+                tip = "系統裡還是「收藏」，已經投遞的話請先改成已投遞"
             lines.append(
-                f"• #{job.id} {job.company}｜{job.title}：收到來信（{label}）"
-                + (f"，{hint}" if hint else "")
+                f"• #{job.id} {job.company}｜{job.title}：收到來信（{label}）{via}"
+                + (f"，{tip}" if tip else "")
                 + f"\n  判斷依據：{basis}"
             )
             counts["matched"] += 1
@@ -260,9 +365,7 @@ def process_receipts(
                 reason = f"有 {len(in_progress)} 個進行中的職缺，主旨沒有寫是哪一個"
             else:
                 reason = "沒有對應的職缺"
-            lines.append(
-                f"• 收到 {entry.company_keyword}（{domain}）來信（{label}），{reason}，請手動更新"
-            )
+            lines.append(f"• 收到 {keyword}（{domain}）來信（{label}），{reason}，請手動更新")
             counts["needs_review"] += 1
 
         session.add(
@@ -277,10 +380,10 @@ def process_receipts(
         )
         session.flush()
 
+    mails = counts["matched"] + counts["needs_review"]
     content = ""
     if lines:
-        content = (
-            f"📬 求職信件（{time_utils.local_date(now):%m/%d}）共 {len(lines)} 封\n"
-            + "\n".join(lines)
+        content = f"📬 求職信件（{time_utils.local_date(now):%m/%d}）共 {mails} 封\n" + "\n".join(
+            lines
         )
-    return {"has_items": bool(lines), "count": len(lines), "content": content, **counts}
+    return {"has_items": bool(lines), "count": mails, "content": content, **counts}

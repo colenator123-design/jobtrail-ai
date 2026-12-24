@@ -19,12 +19,13 @@ def _job(
     return service.create_job(session, data, llm=None, now=NOW - timedelta(days=days_ago))
 
 
-def _mail(message_id="m1", domain="hr.phison.com", subject="面試邀約通知", hours_ago=1):
+def _mail(message_id="m1", domain="hr.phison.com", subject="面試邀約通知", hours_ago=1, hint=None):
     return {
         "message_id": message_id,
         "from_domain": domain,
         "subject": subject,
         "received_at": NOW - timedelta(hours=hours_ago),
+        "company_hint": hint,
     }
 
 
@@ -38,6 +39,7 @@ def _mail(message_id="m1", domain="hr.phison.com", subject="面試邀約通知",
         ("錄取通知", "offer"),
         ("線上測評邀請", "assessment"),
         ("我們已收到您的履歷", "received"),
+        ("群聯電子 已讀取您的履歷", "viewed"),
         ("電子報", "other"),
         (None, "other"),
     ],
@@ -46,7 +48,9 @@ def test_subject_categories(subject, category):
     assert email_inbox.classify_subject(subject) == category
 
 
-@pytest.mark.parametrize("domain", ["gmail.com", "@Yahoo.com.tw", "104.com.tw", "linkedin.com"])
+@pytest.mark.parametrize(
+    "domain", ["gmail.com", "@Yahoo.com.tw", "104.com.tw", "mail.104.com.tw", "myworkday.com"]
+)
 def test_personal_and_job_board_domains_are_refused(session, domain):
     with pytest.raises(email_inbox.EmailWatchError):
         email_inbox.replace_watch(session, [{"domain": domain, "company": "X"}])
@@ -113,6 +117,86 @@ def test_ambiguous_company_asks_the_user(session, sample_jd):
     assert result["needs_review"] == 1
     assert "有 2 個進行中的職缺，主旨沒有寫是哪一個" in result["content"]
     assert len(service.due_followups(session, now=NOW)) == 3  # nothing was reset
+
+
+@pytest.mark.parametrize(
+    ("company", "keys"),
+    [
+        ("群聯電子", ["群聯電子", "群聯"]),
+        ("台積電", ["台積電"]),
+        (
+            "Phison Electronics Corp_群聯電子股份有限公司",
+            ["phisonelectronics", "phison", "群聯電子", "群聯"],
+        ),
+        ("大同", ["大同"]),
+        ("ABC Technology", ["abctechnology"]),  # "abc" alone would match too much
+    ],
+)
+def test_company_keywords(company, keys):
+    assert email_inbox.company_keywords(company) == keys
+
+
+def test_keywords_only_cover_companies_in_progress(session, sample_jd):
+    _job(session, sample_jd, company="群聯電子").status = "interviewing"
+    _job(session, sample_jd, company="台積電", status="saved")
+    _job(session, sample_jd, company="聯發科").status = "rejected"
+    assert email_inbox.active_company_keywords(session) == ["群聯電子", "台積電", "群聯"]
+
+
+def test_company_domain_is_discovered_from_first_reply(session, sample_jd):
+    job = _job(session, sample_jd, company="台積電")
+    mail = _mail(domain="tsmc.com", subject="台積電 應徵確認通知", hint="台積電")
+
+    result = email_inbox.process_receipts(session, [mail], now=NOW)
+
+    assert result["auto_watched"] == 1 and result["matched"] == 1
+    assert "🆕 自動加入追蹤：tsmc.com（台積電）" in result["content"]
+    assert "判斷依據：信裡提到的公司" in result["content"]
+    assert [(w.domain, w.company_keyword) for w in email_inbox.list_watch(session)] == [
+        ("tsmc.com", "台積電")
+    ]
+    assert job.events[-1].kind == "email"
+
+    # The next mail from that domain needs no company name at all.
+    later = email_inbox.process_receipts(
+        session, [_mail("m2", "tsmc.com", "Interview schedule")], now=NOW
+    )
+    assert later["matched"] == 1 and later["auto_watched"] == 0
+    assert "自動加入" not in later["content"]
+
+
+def test_job_board_mail_is_matched_but_never_watched(session, sample_jd):
+    job = _job(session, sample_jd)
+    mail = _mail(
+        domain="mail.104.com.tw",
+        subject="【104】群聯電子股份有限公司 已讀取您的履歷",
+        hint="群聯電子",
+    )
+
+    result = email_inbox.process_receipts(session, [mail], now=NOW)
+
+    assert result["matched"] == 1 and result["auto_watched"] == 0
+    assert "可能是履歷已讀通知）（透過 mail.104.com.tw）" in result["content"]
+    assert email_inbox.list_watch(session) == []
+    assert service.due_followups(session, now=NOW) == []  # the reply reset the clock
+    assert job.status == "applied"
+
+
+@pytest.mark.parametrize(
+    ("mail", "why"),
+    [
+        (_mail(domain="shop.com", subject="群聯電子 職缺推薦", hint="群聯電子"), "not a reply"),
+        (_mail(domain="gmail.com", subject="群聯面試加油", hint="群聯"), "personal mailbox"),
+        (_mail(domain="tsmc.com", subject="台積電 面試邀約", hint="台積電"), "no such job"),
+        (_mail(domain="evil.com", subject="面試邀約", hint=None), "no company named"),
+    ],
+)
+def test_discovery_refuses_unrelated_mail(session, sample_jd, mail, why):
+    _job(session, sample_jd)
+    result = email_inbox.process_receipts(session, [mail], now=NOW)
+    assert result["ignored"] == 1 and not result["has_items"], why
+    assert email_inbox.list_watch(session) == []
+    assert session.scalars(select(EmailReceipt)).all() == []
 
 
 def test_email_api_roundtrip(client, sample_jd):

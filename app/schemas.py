@@ -169,6 +169,13 @@ class EmailWatchIn(BaseModel):
 class EmailWatchOut(BaseModel):
     domains: list[str]
     entries: list[EmailWatchEntry]
+    company_keywords: list[str] = Field(
+        default_factory=list,
+        description="進行中職缺的公司名稱：寄件者不在名單上時，n8n 用它認出求職相關的信",
+    )
+    skip_domains: list[str] = Field(
+        default_factory=list, description="個人信箱網域：就算提到公司名稱也不轉送"
+    )
 
 
 class EmailMessageIn(BaseModel):
@@ -178,6 +185,11 @@ class EmailMessageIn(BaseModel):
     from_domain: str = Field(min_length=3, max_length=255)
     subject: str | None = Field(default=None, max_length=500, description="只用來分類，不會儲存")
     received_at: AwareDatetime
+    company_hint: str | None = Field(
+        default=None,
+        max_length=120,
+        description="寄件者不在名單上時，n8n 在主旨或寄件者名稱裡找到的公司關鍵字（不含寄件者姓名）",
+    )
 
 
 class EmailReceiptsIn(BaseModel):

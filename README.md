@@ -18,7 +18,7 @@
 - **LLM 的輸出要經過驗證才能存**：JSON Schema 限制輸出格式、驗證失敗就重試、對照職缺原文去掉模型編造的內容、過濾 prompt injection、模型失敗時自動改用規則。
 - **用評估資料集改進 Prompt**：技能抽取的 F1 從 0 → 0.64 → 0.98，每一步都有量測，品質門檻也放進 CI。
 - **同一套規則，三種入口**：n8n（排程與通知）、REST API、FastMCP（AI Agent）共用同一個 service 層，誰都不能繞過狀態規則。
-- **Gmail 回信偵測，隱私優先**：只申請 `gmail.metadata` 權限（讀不到內文），非追蹤公司的信在 n8n 就丟掉，主旨分類完就不保留（[設定與隱私設計](docs/gmail_setup.md)）。
+- **Gmail 回信偵測，隱私優先**：只申請 `gmail.metadata` 權限（讀不到內文），投遞新公司後第一封回信就自動加入追蹤名單，無關的信在 n8n 就丟掉，主旨分類完就不保留（[設定與隱私設計](docs/gmail_setup.md)）。
 - **可以部署的工程品質**：PostgreSQL＋Alembic migration、110 個測試（覆蓋率 95%）、Trivy 安全掃描、容器 smoke test，通過後自動發布映像檔到 GHCR。
 - **GitOps 部署**：CI 發布映像檔後把新版本寫回 Git，Argo CD 自動部署到 Kubernetes；有人直接改叢集，6 秒內就被改回 Git 的狀態（[GitOps 部署](#gitops-部署argo-cd)）。
 
@@ -76,7 +76,7 @@
 |---|---|---|
 | <img src="docs/screenshots/17_n8n_skills_form.png" width="240"> | <img src="docs/screenshots/18_n8n_status_form.png" width="240"> | <img src="docs/screenshots/19_n8n_status_rejected.png" width="300"> |
 
-**Gmail 回信偵測**：只用 metadata 權限，只轉送追蹤網域的寄件者與主旨，不保存執行紀錄
+**Gmail 回信偵測**：只用 metadata 權限，只轉送追蹤網域或提到投遞中公司的信，自動發現新公司的網域，不保存執行紀錄
 
 <img src="docs/screenshots/16_n8n_gmail_workflow.png" width="720">
 
@@ -215,7 +215,7 @@ docker compose restart n8n
 | `01_job_intake` | n8n 表單（手機也能填） | `POST /api/jobs` → `GET /api/jobs/{id}/card` → Discord |
 | `02_daily_followups` | 每天 09:00 | `GET /api/digest/daily` → 有待辦才發送 |
 | `03_weekly_report` | 每週一 09:30 | `GET /api/digest/weekly` → Discord |
-| `04_gmail_replies` | 每 2 小時的 :45（連接 Google 後才能啟用） | Gmail 只讀標頭 → 只留追蹤網域 → `POST /api/email/receipts` → 有新信才發送 |
+| `04_gmail_replies` | 每 2 小時的 :45（連接 Google 後才能啟用） | Gmail 只讀標頭 → 只留追蹤網域或提到投遞中公司的信 → `POST /api/email/receipts`（新公司網域自動加入追蹤） → 有新信才發送 |
 | `05_update_skills` | n8n 表單 | `GET /api/profile` → 第 2 頁列出目前技能（勾選刪除、輸入新增）→ `PATCH /api/profile/skills` → 顯示分數變化 |
 | `06_update_status` | n8n 表單 | `GET /api/jobs` → 第 2 頁列出進行中的職缺 → `POST /api/jobs/{id}/status` → 顯示結果或被擋下的原因 |
 
@@ -291,8 +291,8 @@ uv run python scripts/run_eval.py --provider ollama   # 真模型評估
 | GET | `/api/followups/due` | 今日待追蹤 |
 | GET | `/api/digest/daily`、`/api/digest/weekly` | 給 n8n 轉送的訊息 |
 | GET | `/api/stats` | 流程成效指標 |
-| GET, PUT | `/api/email/watch` | 要追蹤來信的公司網域（拒絕個人信箱與求職平台網域） |
-| POST | `/api/email/receipts` | n8n 送來追蹤網域的來信；主旨只用來分類和比對職稱，不會儲存 |
+| GET, PUT | `/api/email/watch` | 要追蹤來信的公司網域（拒絕個人信箱、求職平台和招募系統網域）；GET 另外回傳進行中職缺的公司關鍵字，給 n8n 認信 |
+| POST | `/api/email/receipts` | n8n 送來追蹤網域或提到投遞中公司的信；公司自己的網域會自動加入追蹤；主旨只用來分類和比對職稱，不會儲存 |
 
 設定 `JOBTRAIL_API_KEY` 後，所有 `/api/*` 請求都必須帶 `X-API-Key`，比對使用 constant-time compare。
 
@@ -374,7 +374,7 @@ app/
   llm.py           LLM client 介面（Ollama 實作、受限輸出用的 schema）
   skills.py        技能字典與別名
   digest.py        給 n8n 的通知文字
-  email_inbox.py   Gmail 回信：網域白名單、主旨分類、依職稱對應職缺、去重（不存主旨）
+  email_inbox.py   Gmail 回信：網域白名單、自動發現公司網域、主旨分類、依職稱對應職缺、去重（不存主旨）
   models.py / db.py  SQLAlchemy 2.0 模型與連線
 migrations/        Alembic
 n8n/workflows/     可匯入的 n8n 工作流
